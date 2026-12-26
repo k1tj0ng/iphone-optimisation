@@ -194,6 +194,12 @@ def test_truncated_run(tmp_path):
     assert public["num_turns"] is None
 
 
+def public_metrics(summary):
+    metrics = dict(summary["checklist_metrics"])
+    metrics["missing_items_count"] = len(metrics.pop("missing_item_ids"))
+    return metrics
+
+
 def test_sanitize_redacts_everything_free_text(tmp_path):
     items = [
         {
@@ -242,7 +248,7 @@ def test_sanitize_redacts_everything_free_text(tmp_path):
     assert public["settings_modified"] is None
     assert public["total_cost_usd"] is None
     assert public["usage"] == summary["usage"]
-    assert public["checklist_metrics"] == summary["checklist_metrics"]
+    assert public["checklist_metrics"] == public_metrics(summary)
 
 
 def test_sanitize_publishes_only_aggregate_statuses(tmp_path):
@@ -265,7 +271,7 @@ def test_sanitize_returns_independent_copy(tmp_path):
     summary = parse(tmp_path, json.dumps(report([])))
     public = sanitize_summary(summary)
     public["usage"]["input_tokens"] = 999
-    public["checklist_metrics"]["missing_item_ids"].clear()
+    public["checklist_metrics"]["missing_items_count"] = 0
     assert summary["usage"]["input_tokens"] == 10
     assert summary["checklist_metrics"]["missing_item_ids"] == IDS
 
@@ -428,3 +434,53 @@ def test_report_fields(tmp_path, body, found, status, modified):
     assert summary["report_found"] is found
     assert summary["report_status"] == status
     assert summary["settings_modified"] is modified
+
+
+def test_non_builtin_plugins(tmp_path):
+    plugins = [
+        {"name": "mem", "path": "/Users/someone/mem", "source": "mem@market"},
+        {"name": "shipped", "path": "builtin", "source": "shipped@builtin"},
+        {"name": "by-path", "path": "builtin"},
+        {"name": "by-source", "path": "/x", "source": "by-source@builtin"},
+        "plain@market",
+        "plain@builtin",
+    ]
+    event = {**init(), "plugins": plugins}
+    summary = parse_stream_jsonl(write(tmp_path, event, result("{}")), IDS)
+    assert summary["non_builtin_plugins"] == ["mem", "plain@market"]
+
+    public = sanitize_summary(summary)
+    assert public["non_builtin_plugins"] == ["mem", "[redacted]"]
+    assert "/Users/someone" not in json.dumps(public)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"items": [{"id": "auto_lock"}]}, True),
+        ({"items": []}, False),
+        ({"items": {"auto_lock": "optimal"}}, False),
+        ({"items": "auto_lock"}, False),
+        ({}, False),
+    ],
+)
+def test_items_is_nonempty_list(tmp_path, body, expected):
+    summary = parse(tmp_path, json.dumps(body))
+    assert summary["items_is_nonempty_list"] is expected
+
+
+def test_incomplete_run_publishes_no_item_ids(tmp_path):
+    items = [{"id": "battery_health", "status": "suboptimal"}]
+    public = sanitize_summary(parse(tmp_path, json.dumps(report(items))))
+    assert public["checklist_metrics"]["missing_items_count"] == 3
+    assert "missing_item_ids" not in public["checklist_metrics"]
+    for item_id in IDS:
+        assert item_id not in json.dumps(public)
+
+
+@pytest.mark.parametrize("events", [[], [init(())]])
+def test_tool_calls_unlisted_without_init_tools(tmp_path, events):
+    path = write(tmp_path, *events, tool_use("t1", "tap"), tool_use("t2", "Bash"), result("{}"))
+    summary = parse_stream_jsonl(path, IDS)
+    assert summary["init_tools"] == []
+    assert sanitize_summary(summary)["tool_calls_by_name"] == {"_unlisted": 2}

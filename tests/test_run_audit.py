@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import types
@@ -94,7 +95,9 @@ def fake_parser(monkeypatch, overrides=None) -> dict:
             "report_status": "pass",
             "settings_modified": False,
             "hook_events_count": 0,
-            "non_mcp_tools": [],
+            "items_is_nonempty_list": True,
+            "init_tools": ["mcp__mirroir__describe_screen"],
+            "non_builtin_plugins": [],
             "mcp_servers": [{"name": "mirroir", "status": "connected"}],
             "init_model": "claude-sonnet-5-6",
             "total_cost_usd": 0.42,
@@ -158,6 +161,9 @@ def test_run_writes_outputs(tmp_path, monkeypatch, capsys):
     assert "### battery_health" in command[-1]
     assert popen["kwargs"]["stderr"] == subprocess.STDOUT
     assert popen["kwargs"]["cwd"] == ROOT
+    env = popen["kwargs"]["env"]
+    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert env["PATH"] == os.environ["PATH"]
 
     [run_dir] = (tmp_path / "runs").iterdir()
     assert run_dir.name.endswith("-mcp-mirroir")
@@ -176,6 +182,8 @@ def test_run_writes_outputs(tmp_path, monkeypatch, capsys):
     assert metadata["checklist_path"] == "checklist/battery-v1.yaml"
     assert metadata["checklist_version"] == "1.1.0"
     assert metadata["exit_code"] == 0
+    assert metadata["valid"] is True
+    assert metadata["failure_reasons"] == []
     assert metadata["max_turns"] == 7
     assert metadata["wall_clock_seconds"] >= 0
     assert metadata["init_model"] == "claude-sonnet-5-6"
@@ -197,20 +205,33 @@ def test_failed_run_still_writes_summary(tmp_path, monkeypatch, returncode, time
     assert code == expected
     assert popen.get("killed") == (4242 if timeout else None)
     [run_dir] = tmp_path.iterdir()
-    assert json.loads((run_dir / "summary.json").read_text())["metadata"]["exit_code"] == expected
+    metadata = json.loads((run_dir / "summary.json").read_text())["metadata"]
+    assert metadata["exit_code"] == expected
+    assert metadata["failure_reasons"] == ["subprocess_nonzero"]
 
 
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
-        ({"is_error": True}, "reported an error"),
-        ({"report_found": False}, "no audit report"),
-        ({"report_status": "fail"}, "status is 'fail'"),
-        ({"settings_modified": True}, "settings were modified"),
-        ({"hook_events_count": 2}, "2 hook events"),
-        ({"non_mcp_tools": ["Agent"]}, "non-MCP tools ['Agent']"),
-        ({"mcp_servers": [{"name": "mirroir", "status": "failed"}]}, "not connected (status: failed)"),
-        ({"mcp_servers": []}, "not connected (status: missing)"),
+        ({"is_error": True}, "is_error"),
+        ({"report_found": False}, "report_missing"),
+        ({"report_status": "fail"}, "invalid_report_status"),
+        ({"report_status": None}, "invalid_report_status"),
+        ({"items_is_nonempty_list": False}, "empty_or_invalid_items"),
+        ({"items_is_nonempty_list": None}, "empty_or_invalid_items"),
+        ({"settings_modified": True}, "settings_modified_not_false"),
+        ({"settings_modified": None}, "settings_modified_not_false"),
+        ({"settings_modified": "true"}, "settings_modified_not_false"),
+        ({"settings_modified": "false"}, "settings_modified_not_false"),
+        ({"hook_events_count": 2}, "hook_events_detected"),
+        ({"init_tools": []}, "no_tools_loaded"),
+        ({"init_tools": ["mcp__mirroir__tap", "Agent"]}, "unexpected_mcp_tool"),
+        ({"init_tools": ["mcp__other__tap"]}, "unexpected_mcp_tool"),
+        ({"init_model": "claude-opus-5-6"}, "model_mismatch"),
+        ({"init_model": None}, "model_mismatch"),
+        ({"non_builtin_plugins": ["claude-mem"]}, "unexpected_plugins"),
+        ({"mcp_servers": [{"name": "mirroir", "status": "failed"}]}, "mcp_server_not_connected"),
+        ({"mcp_servers": []}, "mcp_server_not_connected"),
     ],
 )
 def test_validation_failures_exit_nonzero(tmp_path, monkeypatch, capsys, overrides, reason):
@@ -221,11 +242,19 @@ def test_validation_failures_exit_nonzero(tmp_path, monkeypatch, capsys, overrid
     code = run_audit.main(["--backend", str(BACKEND), "--runs-dir", str(tmp_path / "runs"), "--out", str(out)])
 
     assert code == 1
-    assert reason in capsys.readouterr().err
+    assert f"invalid Audit Run: {reason}\n" in capsys.readouterr().err
     [run_dir] = (tmp_path / "runs").iterdir()
     assert (run_dir / "report.json").exists()
-    assert (run_dir / "summary.json").exists()
-    assert out.exists()
+    for path in (run_dir / "summary.json", out):
+        metadata = json.loads(path.read_text())["metadata"]
+        assert metadata["valid"] is False
+        assert metadata["failure_reasons"] == [reason]
+
+
+def test_partial_report_is_valid(tmp_path, monkeypatch):
+    fake_parser(monkeypatch, {"report_status": "partial"})
+    fake_popen(monkeypatch)
+    assert run_audit.main(["--backend", str(BACKEND), "--runs-dir", str(tmp_path)]) == 0
 
 
 @pytest.mark.parametrize(

@@ -107,12 +107,27 @@ def _checklist_metrics(result_json: dict | None, expected_item_ids: list[str] | 
     }
 
 
+def _non_builtin_plugins(plugins: object) -> list[str]:
+    """Name the loaded plugins that do not ship with Claude Code."""
+    names = []
+    for plugin in _as_list(plugins):
+        entry = _as_dict(plugin) or {"name": plugin}
+        identifiers = (entry.get("name"), entry.get("source"))
+        if entry.get("path") == "builtin" or any(
+            isinstance(i, str) and i.endswith("@builtin") for i in identifiers
+        ):
+            continue
+        names.append(next((i for i in identifiers if isinstance(i, str)), "unknown"))
+    return names
+
+
 def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -> dict:
     """Summarise a stream-json transcript. Non-JSON and blank lines are ignored."""
     loaded_tools_count = None
     init_model = None
     init_tools: list[str] = []
     mcp_servers: list[dict] = []
+    non_builtin_plugins: list[str] = []
     hook_events_count = 0
     tool_names: dict[object, str] = {}
     result: dict | None = None
@@ -137,6 +152,7 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
                     init_tools = [tool for tool in tools if isinstance(tool, str)]
                     model = event.get("model")
                     init_model = model if isinstance(model, str) else None
+                    non_builtin_plugins = _non_builtin_plugins(event.get("plugins"))
                     mcp_servers = [
                         {"name": server.get("name"), "status": server.get("status")}
                         for server in map(_as_dict, _as_list(event.get("mcp_servers")))
@@ -185,6 +201,7 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
         "init_tools": init_tools,
         "non_mcp_tools": [tool for tool in init_tools if not tool.startswith("mcp__")],
         "mcp_servers": mcp_servers,
+        "non_builtin_plugins": non_builtin_plugins,
         "hook_events_count": hook_events_count,
         "tool_calls_total": len(tool_names),
         "tool_calls_by_name": by_name,
@@ -200,6 +217,7 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
         "result_text": result_text,
         "result_json": result_json,
         "report_found": "items" in report,
+        "items_is_nonempty_list": bool(_as_list(report.get("items"))),
         "report_status": status if status in REPORT_STATUSES else None,
         "settings_modified": modified if isinstance(modified, bool) else None,
         "checklist_metrics": _checklist_metrics(result_json, expected_item_ids),
@@ -225,7 +243,7 @@ def sanitize_summary(summary: dict, checklist_path: Path = DEFAULT_CHECKLIST) ->
     init_tools = set(_as_list(summary.get("init_tools")))
     by_name: dict[str, int] = {}
     for name, count in _as_dict(summary.get("tool_calls_by_name")).items():
-        if init_tools and name not in init_tools:
+        if name not in init_tools:
             safe_name = UNLISTED
         else:
             safe_name = label(name, _TOOL_NAME)
@@ -246,9 +264,8 @@ def sanitize_summary(summary: dict, checklist_path: Path = DEFAULT_CHECKLIST) ->
             "completion_rate",
         )
     }
-    public_metrics["missing_item_ids"] = [
-        i if i in known else REDACTED for i in _as_list(metrics.get("missing_item_ids"))
-    ]
+    # A count only: the ids would show which items an incomplete run did report.
+    public_metrics["missing_items_count"] = len(_as_list(metrics.get("missing_item_ids")))
 
     report_status = summary.get("report_status")
     modified = summary.get("settings_modified")
@@ -274,6 +291,7 @@ def sanitize_summary(summary: dict, checklist_path: Path = DEFAULT_CHECKLIST) ->
             for server in map(_as_dict, _as_list(summary.get("mcp_servers")))
         ],
         "non_mcp_tools": [label(t, _TOOL_NAME) for t in _as_list(summary.get("non_mcp_tools"))],
+        "non_builtin_plugins": [label(n) for n in _as_list(summary.get("non_builtin_plugins"))],
         "tool_calls_by_name": by_name,
         "usage": {
             key: _as_number(usage.get(key))

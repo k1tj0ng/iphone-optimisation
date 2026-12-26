@@ -96,6 +96,7 @@ def run_claude(command: list[str], raw_path: Path, timeout_seconds: int) -> int:
         process = subprocess.Popen(
             command,
             cwd=REPO_ROOT,
+            env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
             stdin=subprocess.DEVNULL,
             stdout=raw,
             stderr=subprocess.STDOUT,
@@ -132,32 +133,28 @@ def runs_dir_allowed(runs_dir: Path) -> bool:
     return True
 
 
-def find_failures(report: dict, server_names: list[str], exit_code: int, timeout_seconds: int) -> list[str]:
-    """Reasons this run must not count as a successful Audit Run."""
-    failures = []
-    if exit_code == TIMEOUT_EXIT_CODE:
-        failures.append(f"claude timed out after {timeout_seconds}s")
-    elif exit_code:
-        failures.append(f"claude exited with code {exit_code}")
-    if report.get("is_error"):
-        failures.append("claude reported an error or produced no result")
-    if not report.get("report_found"):
-        failures.append("no audit report found in the final message")
-    if report.get("report_status") == "fail":
-        failures.append("audit report status is 'fail'")
-    if report.get("settings_modified") is True:
-        failures.append("audit report says iOS settings were modified")
-    if report.get("hook_events_count", 0) > 0:
-        failures.append(f"session not isolated: {report['hook_events_count']} hook events")
-    if report.get("non_mcp_tools"):
-        failures.append(f"session not isolated: non-MCP tools {report['non_mcp_tools']}")
+def find_failures(report: dict, server_names: list[str], model: str, exit_code: int) -> list[str]:
+    """Reason codes for why this run must not count as a valid Audit Run."""
+    tools = report.get("init_tools") or []
+    prefixes = tuple(f"mcp__{name}__" for name in server_names)
     statuses = {
         s.get("name"): s.get("status") for s in report.get("mcp_servers") or [] if isinstance(s, dict)
     }
-    for name in server_names:
-        if statuses.get(name) != "connected":
-            failures.append(f"MCP server '{name}' not connected (status: {statuses.get(name, 'missing')})")
-    return failures
+    checks = {
+        "subprocess_nonzero": exit_code != 0,
+        "is_error": bool(report.get("is_error")),
+        "report_missing": not report.get("report_found"),
+        "invalid_report_status": report.get("report_status") not in ("pass", "partial"),
+        "empty_or_invalid_items": report.get("items_is_nonempty_list") is not True,
+        "settings_modified_not_false": report.get("settings_modified") is not False,
+        "hook_events_detected": report.get("hook_events_count", 0) > 0,
+        "no_tools_loaded": not tools,
+        "unexpected_mcp_tool": any(not str(tool).startswith(prefixes) for tool in tools),
+        "model_mismatch": report.get("init_model") != model,
+        "unexpected_plugins": bool(report.get("non_builtin_plugins")),
+        "mcp_server_not_connected": any(statuses.get(name) != "connected" for name in server_names),
+    }
+    return [code for code, failed in checks.items() if failed]
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -236,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     wall_clock = round(time.monotonic() - clock, 1)
 
     report = parse_stream_jsonl(raw_path, [item["id"] for item in checklist["items"]])
+    failures = find_failures(report, server_names, args.model, exit_code)
     metadata = {
         "timestamp_utc": started.isoformat(timespec="seconds"),
         "backend_name": ",".join(server_names),
@@ -246,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         "max_turns": args.max_turns,
         "exit_code": exit_code,
         "wall_clock_seconds": wall_clock,
+        "valid": not failures,
+        "failure_reasons": failures,
     }
     write_json(run_dir / "report.json", {**report, "metadata": metadata})
     public = sanitize_summary(report, checklist_path=args.checklist)
@@ -257,10 +257,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print(format_metrics(summary))
     print(f"\nRun directory: {run_dir}")
-    failures = find_failures(report, server_names, exit_code, args.timeout_seconds)
-    for failure in failures:
-        print(f"error: {failure}", file=sys.stderr)
+    if failures:
+        print(f"error: invalid Audit Run: {', '.join(failures)}", file=sys.stderr)
     if exit_code == TIMEOUT_EXIT_CODE:
+        print(f"error: claude timed out after {args.timeout_seconds}s", file=sys.stderr)
         return TIMEOUT_EXIT_CODE
     return 1 if failures else 0
 
