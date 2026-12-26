@@ -1,0 +1,10 @@
+{
+  "allow": [
+    "launch_app",
+    "tap",
+    "swipe",
+    "scroll",
+    "press_back",
+    "press_home"
+  ]
+}

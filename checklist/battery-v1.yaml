@@ -1,0 +1,229 @@
+# Battery Checklist v1
+# Target: iOS 18–27 on iPhone 12 and later (notes flag model/iOS exceptions)
+# Used by the Benchmark Harness Audit Run (read-only) and Apply Run (gated mutations).
+#
+# Fields:
+#   id              - unique snake_case identifier
+#   category        - logical grouping (matches plan categories)
+#   settings_path   - exact iOS Settings navigation trail for the Audit Run agent
+#   what_to_read    - the specific value or state the agent must observe and return
+#   optimal_value   - the target state for best battery life
+#   impact_tier     - high | medium (project judgement, not an Apple rating)
+#   apply_safe      - true: Apply Run may propose changing without special caveats
+#                     false: requires human review before changing (trade-off or per-app)
+#   notes           - model/iOS availability, caveats, rationale summary
+
+schema_version: "1.0"
+checklist_version: "1.1.0"
+ios_target: "18-27"
+item_count: 15
+
+items:
+
+  # ── Battery Health & Top Drainers ──────────────────────────────────────────
+
+  - id: battery_health
+    category: battery_health
+    settings_path: "Settings > Battery > Battery Health"
+    what_to_read: "Maximum Capacity percentage (e.g. '87%')"
+    optimal_value: ">= 80%"
+    impact_tier: high
+    apply_safe: false
+    notes: >
+      Read-only diagnostic. iPhone 15 and later show Battery Health; iPhone 14
+      and earlier, and older iOS versions, label the row 'Battery Health &
+      Charging'. The 80% flag is a project threshold based on Apple's design
+      figure (80% of original capacity at 500 cycles for iPhone 14 and
+      earlier, 1000 for iPhone 15), not an official cutoff. No settings change
+      is possible; suggest battery service if degraded or if the screen shows
+      Service.
+
+  - id: battery_usage_by_app
+    category: battery_health
+    settings_path: "Settings > Battery > View All Battery Usage"
+    what_to_read: "Top 3 apps or system activities by percentage, with their on-screen and background time"
+    optimal_value: "No app with unexpectedly high background time"
+    impact_tier: high
+    apply_safe: false
+    notes: >
+      Diagnostic only. On iOS 18 the per-app list is on the Settings > Battery
+      screen itself (Last 24 Hours tab). Findings inform per-app Background
+      App Refresh decisions (see background_app_refresh). Requires human
+      review.
+
+  # ── Display ───────────────────────────────────────────────────────────────
+
+  - id: auto_brightness
+    category: display
+    settings_path: "Settings > Accessibility > Display & Text Size > Auto-Brightness"
+    what_to_read: "Toggle state: On or Off"
+    optimal_value: "On"
+    impact_tier: high
+    apply_safe: true
+    notes: >
+      Apple states that turning off Auto-Brightness may increase power
+      consumption. The toggle is under Accessibility, not Display &
+      Brightness.
+
+  - id: auto_lock
+    category: display
+    settings_path: "Settings > Display & Brightness > Auto-Lock"
+    what_to_read: "Current Auto-Lock interval (e.g. '30 Seconds', '1 Minute', '5 Minutes', 'Never')"
+    optimal_value: "<= 1 Minute"
+    impact_tier: high
+    apply_safe: true
+    notes: >
+      Apple states that delaying or preventing Auto-Lock may increase power
+      consumption. The <= 1 Minute target is a project heuristic. Low Power
+      Mode or a device management profile can restrict the available choices.
+
+  - id: always_on_display
+    category: display
+    settings_path: "Settings > Display & Brightness > Always On"
+    what_to_read: "Toggle state: On or Off"
+    optimal_value: "Off"
+    impact_tier: high
+    apply_safe: true
+    notes: >
+      Apple publishes no figure for its battery cost. Turning it off is a
+      project recommendation. Present on supported models only (iPhone 14 Pro
+      and later Pro models, plus some newer models); skip if the setting does
+      not appear. Off by default on iPhone Air.
+
+  - id: true_tone
+    category: display
+    settings_path: "Settings > Display & Brightness > True Tone"
+    what_to_read: "Toggle state: On or Off"
+    optimal_value: "On"
+    impact_tier: medium
+    apply_safe: true
+    notes: >
+      Apple describes True Tone as adapting display colour and intensity to
+      ambient light and publishes no battery effect. 'On' is Apple's default;
+      this item is observed, and its battery impact is unverified.
+
+  # ── Background Activity ───────────────────────────────────────────────────
+
+  - id: background_app_refresh
+    category: background_activity
+    settings_path: "Settings > General > Background App Refresh > Background App Refresh (top-level toggle)"
+    what_to_read: "Global setting value: Off, Wi-Fi, or Wi-Fi & Cellular Data"
+    optimal_value: "Wi-Fi"
+    impact_tier: high
+    apply_safe: true
+    notes: >
+      Apple suggests turning Background App Refresh off, or restricting it, to
+      improve battery life. 'Wi-Fi' is a project compromise between savings
+      and fresh content. Low Power Mode also reduces or disables it. Per-app
+      toggles are on the parent screen (Settings > General > Background App
+      Refresh).
+
+  - id: mail_fetch
+    category: background_activity
+    settings_path: "Settings > Apps > Mail > Mail Accounts > Fetch New Data"
+    what_to_read: "Global Fetch schedule (Push, Automatically, Every 15 Minutes, Every 30 Minutes, Hourly, Manually) and whether Push is enabled"
+    optimal_value: "Manually or Hourly; Push disabled for non-critical accounts"
+    impact_tier: high
+    apply_safe: false
+    notes: >
+      Apple suggests fetching manually or less often if Mail shows Background
+      Activity. 'Automatically' (the default) fetches when charging and on
+      Wi-Fi. iOS 17 and earlier use Settings > Mail > Accounts > Fetch New
+      Data. apply_safe is false because disabling Push may delay
+      time-sensitive email.
+
+  # ── Connectivity & Location ───────────────────────────────────────────────
+
+  - id: 5g_mode
+    category: connectivity_location
+    settings_path: "Settings > Cellular > Cellular Data Options > Voice & Data"
+    what_to_read: "Selected option: 5G On, 5G Auto, or LTE"
+    optimal_value: "5G Auto"
+    impact_tier: high
+    apply_safe: true
+    notes: >
+      Apple: 5G Auto enables Smart Data mode, which switches to LTE when 5G
+      speeds do not provide a noticeably better experience, saving battery
+      life. 5G On might reduce battery life. 5G models only (iPhone 12 and
+      later, iPhone SE 3rd generation) with a 5G plan; skip if absent. Some
+      regions label Cellular as Mobile Data.
+
+  - id: location_services
+    category: connectivity_location
+    settings_path: "Settings > Privacy & Security > Location Services"
+    what_to_read: "Global toggle state (On or Off), and count of apps currently set to 'Always' vs 'While Using App'"
+    optimal_value: "Global On; zero or minimal apps set to 'Always'"
+    impact_tier: high
+    apply_safe: false
+    notes: >
+      Apple suggests turning off Location Services for apps to improve battery
+      life. Each 'Always' grant that is not needed for navigation, Find My or
+      automation is a candidate for 'While Using the App' or 'Never'.
+      apply_safe is false: a human must decide which apps need background
+      location.
+
+  - id: system_services_location
+    category: connectivity_location
+    settings_path: "Settings > Privacy & Security > Location Services > System Services"
+    what_to_read: "State of each of these if present: iPhone Analytics, Routing & Traffic, Improve Maps, Motion Calibration & Distance (each On or Off)"
+    optimal_value: "iPhone Analytics Off; Routing & Traffic Off; Improve Maps Off; Motion Calibration & Distance Off"
+    impact_tier: medium
+    apply_safe: false
+    notes: >
+      Apple confirms these services are listed per service under System
+      Services but publishes no battery figure; any saving is expected to be
+      small. Turning them off is a project heuristic. Trade-offs: less
+      accurate traffic and distance data. Toggle names vary by iOS version and
+      region.
+
+  # ── Notifications / Haptics / Widgets ────────────────────────────────────
+
+  - id: system_haptics
+    category: notifications_haptics_widgets
+    settings_path: "Settings > Sounds & Haptics > System Haptics"
+    what_to_read: "Toggle state: On or Off"
+    optimal_value: "Off"
+    impact_tier: medium
+    apply_safe: true
+    notes: >
+      Apple publishes no battery figure for System Haptics; the saving is
+      expected to be small. Turning it off is a UX trade-off.
+
+  - id: keyboard_haptics
+    category: notifications_haptics_widgets
+    settings_path: "Settings > Sounds & Haptics > Keyboard Feedback > Haptic"
+    what_to_read: "Toggle state: On or Off"
+    optimal_value: "Off"
+    impact_tier: medium
+    apply_safe: true
+    notes: >
+      Apple: 'Turning on keyboard haptics might affect the battery life of
+      your iPhone.' iOS 16 or later. Separate from the System Haptics toggle.
+
+  - id: notification_app_count
+    category: notifications_haptics_widgets
+    settings_path: "Settings > Notifications"
+    what_to_read: "Approximate count of apps with 'Allow Notifications' enabled (estimate from the scrollable list length)"
+    optimal_value: "<= 15 apps with Allow Notifications On"
+    impact_tier: medium
+    apply_safe: false
+    notes: >
+      Apple notes that notifications wake the device and suggests adjusting
+      apps that do so often. The <= 15 threshold is an unsourced project
+      heuristic. apply_safe is false: which apps to keep is a user decision.
+
+  # ── Power Mode ───────────────────────────────────────────────────────────
+
+  - id: power_mode
+    category: power_mode
+    settings_path: "Settings > Battery > Power Mode"
+    what_to_read: "Adaptive Power state (On, Off or not available) and Low Power Mode state (On or Off)"
+    optimal_value: "Adaptive Power On if available; Low Power Mode Off for baseline"
+    impact_tier: high
+    apply_safe: true
+    notes: >
+      Adaptive Power needs iOS 26 or later and iPhone 15 Pro or later (on by
+      default on supported models); it can lower brightness, limit background
+      activity and turn on Low Power Mode at 20%. Low Power Mode is kept Off
+      during audits so it does not mask other settings. On iOS 18, Low Power
+      Mode is a toggle directly under Settings > Battery.

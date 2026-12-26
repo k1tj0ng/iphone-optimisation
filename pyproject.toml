@@ -1,0 +1,14 @@
+[project]
+name = "iphone-optimisation"
+version = "0.1.0"
+description = "iOS battery-life audit automation via MCP and benchmark suite comparing existing iPhone Mirroring MCPs against a custom tool."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]
