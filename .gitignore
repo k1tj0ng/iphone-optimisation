@@ -1,0 +1,31 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Node / JS (if baseline MCPs install locally)
+node_modules/
+
+# Swift build artifacts
+.build/
+
+# Privacy: never commit raw iPhone captures, logs, or personal device data
+runs/
+tmp/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.heic
+*.jsonl
+*ocr*.txt
+*.ocr
+.mirroir-mcp/*
+!.mirroir-mcp/permissions.json
+.env
+.env.*
+
+# macOS
+.DS_Store
