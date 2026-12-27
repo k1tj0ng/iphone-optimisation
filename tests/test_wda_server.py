@@ -70,6 +70,7 @@ class FakeClient:
         self.calls = []
         self.fail_tap = None
         self.fail_home = None
+        self.fail_terminate = None
         self.app = "com.apple.Preferences"
 
     def active_app_bundle_id(self):
@@ -87,6 +88,11 @@ class FakeClient:
 
     def snapshot_screen(self):
         return list(self.screens[self.current])
+
+    def terminate_app(self, bundle_id):
+        self.calls.append(("terminate", bundle_id))
+        if self.fail_terminate:
+            raise self.fail_terminate
 
     def launch_app(self, bundle_id):
         self.calls.append(("launch", bundle_id))
@@ -343,7 +349,7 @@ def test_inspect_paths_shares_prefixes_and_returns_home():
     assert "Maximum Capacity, 90%" in out
     assert "Low Power Mode [TOGGLE: OFF]" in out
     assert "FAILED_AT" not in out
-    assert [c[0] for c in client.calls].count("launch") == 1
+    assert not [c for c in client.calls if c[0] in ("launch", "terminate")]  # already at root
     assert [c[1] for c in client.taps_sent()] == [
         "Battery", "Battery Health", "Battery", "Power Mode",  # back to Battery only
         "Battery", "Settings", "Display & Brightness", "Auto-Lock, 1 Minute",
@@ -377,10 +383,51 @@ def test_inspect_paths_reads_a_switch_leaf_without_tapping_it():
     assert [c[1] for c in client.taps_sent()] == ["Display & Brightness"]
 
 
-def test_open_settings_backs_out_to_root():
-    client = settings_client(launch="health")
+def test_open_settings_relaunches_from_a_subpage():
+    client = settings_client(start="health")
     assert navigator(client).settings_root() == ROOT
-    assert client.calls[0] == ("launch", "com.apple.Preferences")
+    assert client.calls == [
+        ("terminate", "com.apple.Preferences"), ("launch", "com.apple.Preferences"),
+    ]
+
+
+def test_open_settings_does_not_relaunch_at_root():
+    client = settings_client()
+    assert navigator(client).settings_root() == ROOT
+    assert not client.calls
+
+
+def test_open_settings_relaunches_from_another_app():
+    client = settings_client()
+    client.app = "com.example.App"
+    navigator(client).settings_root()
+    assert [c[0] for c in client.calls] == ["terminate", "launch"]
+
+
+def test_open_settings_backs_out_when_terminate_fails():
+    client = settings_client(start="health", launch="health")
+    client.fail_terminate = WDAError("unknown command")
+    assert navigator(client).settings_root() == ROOT
+    assert len(client.taps_sent()) == 2
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_foreground_settings_allows_rows_on_an_unrecognised_screen(read_only):
+    screen = [el("Display & Brightness", 400)]
+    assert not wda_server.is_inside_settings(screen, WIDTH)
+    assert_refused(screen, screen[0])
+    client = FakeClient({"root": screen})
+    approved = frozenset() if read_only else frozenset(("true_tone",))
+    navigator(client, read_only, approved).tap_text("Display & Brightness")
+    assert client.taps_sent() == [("tap", "Display & Brightness")]
+
+
+def test_travel_sim_line_is_gated_like_other_lines():
+    line = el("Travel", 200)
+    check_tap_allowed(page("Mobile Service", line), line, WIDTH, in_settings=True)
+    for screen in (page("About", line), page("Mobile Service", line, el("LTE ✓", 300))):
+        with pytest.raises(Refused):
+            check_tap_allowed(screen, line, WIDTH, in_settings=True)
 
 
 def test_failed_tap_is_not_retried():

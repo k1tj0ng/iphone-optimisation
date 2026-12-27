@@ -529,6 +529,9 @@ class WDAClient:
     def launch_app(self, bundle_id: str) -> None:
         self._request("POST", "/session/{sid}/wda/apps/launch", {"bundleId": bundle_id})
 
+    def terminate_app(self, bundle_id: str) -> None:
+        self._request("POST", "/session/{sid}/wda/apps/terminate", {"bundleId": bundle_id})
+
     def open_url(self, url: str) -> None:
         self._request("POST", "/session/{sid}/url", {"url": url})
 

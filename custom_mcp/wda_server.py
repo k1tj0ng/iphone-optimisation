@@ -78,6 +78,9 @@ TARGET_PRIORITY = {SWITCH: 0, CELL: 1, BUTTON: 2}
 TICKS = ("✓", "✔")
 
 
+SIM_LINES = SIM_LABELS | {"travel"}
+
+
 class Refused(ToolError):
     """Input blocked by the safety guard."""
 
@@ -322,8 +325,14 @@ def check_not_destructive(elements: list[WDAElement], target: WDAElement) -> Non
         raise Refused(f"REFUSED: '{_text(target)}' is destructive and is never tapped.")
 
 
-def check_tap_allowed(elements: list[WDAElement], target: WDAElement, width: float) -> None:
-    """Raise Refused unless tapping target is positively known to be navigation."""
+def check_tap_allowed(
+    elements: list[WDAElement], target: WDAElement, width: float, in_settings: bool = False
+) -> None:
+    """Raise Refused unless tapping target is positively known to be navigation.
+
+    in_settings: WDA already reported Settings as the foreground app, so the screen
+    contents need not prove it.
+    """
     def refuse(why: str) -> None:
         raise Refused(f"REFUSED (read-only): '{_text(target)}' {why}; mutations are disabled.")
 
@@ -344,7 +353,7 @@ def check_tap_allowed(elements: list[WDAElement], target: WDAElement, width: flo
     heads = _heads(target)
     if "wi-fi" in heads and is_settings_root(elements, width):
         return
-    if any(head in SIM_LABELS for head in heads):
+    if any(head in SIM_LINES for head in heads):
         titles = page_titles(elements, width)
         if titles & SIM_PAGES and not titles & SIM_PICKER_PAGES:
             return
@@ -352,12 +361,13 @@ def check_tap_allowed(elements: list[WDAElement], target: WDAElement, width: flo
     label = next((head for head in heads if head in NAVIGATION_ALLOWLIST), None)
     if label is None:
         refuse("is not a known navigation row")
-    if not is_inside_settings(elements, width):
+    if not (in_settings or is_inside_settings(elements, width)):
         refuse("is not on a confirmed Settings screen")
 
 
 def check_approved(
-    elements: list[WDAElement], target: WDAElement, width: float, approved: frozenset[str]
+    elements: list[WDAElement], target: WDAElement, width: float, approved: frozenset[str],
+    in_settings: bool = False,
 ) -> None:
     """Mutation mode: anything that is not navigation must belong to an approved item."""
     if is_alert(elements):
@@ -365,7 +375,7 @@ def check_approved(
             return
         raise Refused(f"REFUSED: '{_text(target)}' is on an alert dialog; only Cancel is allowed.")
     try:
-        check_tap_allowed(elements, target, width)
+        check_tap_allowed(elements, target, width, in_settings)
         return
     except Refused:
         pass
@@ -443,12 +453,12 @@ class WDANavigator:
             raise Refused(NOT_SETTINGS)
         check_not_destructive(elements, target)
         if self.read_only:
-            check_tap_allowed(elements, target, self.width)
+            check_tap_allowed(elements, target, self.width, in_settings=True)
         else:
             # A switch flips from its pill, not from its label.
             if target is not find_back(elements, self.width):
                 target = row_switch(elements, target) or target
-            check_approved(elements, target, self.width, self.approved_items)
+            check_approved(elements, target, self.width, self.approved_items, in_settings=True)
         if target.element_id:
             self.client.click_element(target.element_id)
         else:
@@ -502,9 +512,18 @@ class WDANavigator:
 
     def settings_root(self) -> list[WDAElement]:
         self.connect()
+        if self.client.active_app_bundle_id() == SETTINGS_BUNDLE_ID:
+            elements = self.snapshot()
+            if is_settings_root(elements, self.width):
+                return elements
+        # A fresh process opens at the top of the root, with no restored subpage.
+        try:
+            self.client.terminate_app(SETTINGS_BUNDLE_ID)
+        except WDAError:
+            pass
         self.client.launch_app(SETTINGS_BUNDLE_ID)
         elements = self._settle()
-        # Settings may restore a subpage or a scrolled position.
+        # If terminating did not work, Settings may restore a subpage or a scrolled position.
         for _ in range(5):
             if is_settings_root(elements, self.width):
                 return elements
