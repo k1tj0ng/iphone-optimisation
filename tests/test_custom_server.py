@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -157,12 +158,12 @@ def test_navigate_path_reports_partial_failure():
     assert "Auto-Lock" in result
 
 
-@pytest.mark.parametrize("read_only, taps", [(True, 1), (False, 2)])
-def test_navigate_path_retries_only_when_mutations_allowed(read_only, taps):
+@pytest.mark.parametrize("read_only", [True, False])
+def test_navigate_path_never_retries_a_tap(read_only):
     phone = FakePhone({"a": [HEADER, row("General", 0.4)]}, "a")
     result = Navigator(phone.controller(), read_only).navigate_path(["General"])
     assert "FAILED_AT: General" in result and "screen did not change" in result
-    assert phone.count("tap") == taps
+    assert phone.count("tap") == 1
 
 
 def test_navigate_path_reports_refusal():
@@ -303,11 +304,12 @@ def test_mcp_surface_has_no_raw_tap_and_reports_read_only():
 def test_mutation_opt_in(monkeypatch, argv, env, read_only):
     seen = {}
     monkeypatch.delenv("ALLOW_MUTATIONS", raising=False)
+    monkeypatch.delenv("APPROVED_ITEMS", raising=False)
     if env:
         monkeypatch.setenv("ALLOW_MUTATIONS", env)
     monkeypatch.setattr(
         server, "build_server",
-        lambda controller, read_only: seen.update(read_only=read_only) or SimpleNamespace(run=lambda _: None),
+        lambda controller, read_only, approved: seen.update(read_only=read_only) or SimpleNamespace(run=lambda _: None),
     )
     server.main(argv)
     assert seen["read_only"] is read_only
@@ -449,3 +451,102 @@ def test_navigate_path_lifts_a_row_off_the_home_indicator():
     result = Navigator(phone.controller()).navigate_path(["General"])
     assert "About" in result and "FAILED_AT" not in result
     assert ("swipe", "0.5000", "0.7200", "0.5000", "0.4500", "--duration-ms", "250") in phone.calls
+
+
+CHEVRON = row("‹ Cellular", 0.075, w=0.1)
+
+
+@pytest.mark.parametrize("rows", [
+    [row("Mobile Data", 0.075, x=0.35), row("Primary ✓", 0.3), row("Personal", 0.4)],
+    [CHEVRON, row("Cellular Data", 0.075, x=0.35), row("Primary", 0.3), row("Personal", 0.4)],
+    [CHEVRON, row("Default Voice Line", 0.075, x=0.35), row("Primary", 0.3), row("Personal", 0.4)],
+])
+def test_sim_pickers_refuse_lines_in_read_only(rows):
+    phone = FakePhone({"a": rows}, "a")
+    with pytest.raises(Refused):
+        Navigator(phone.controller()).tap_text("Personal")
+    assert phone.count("tap") == 0
+
+
+@pytest.mark.parametrize("text", [
+    "Erase All Content and Settings", "Reset All Settings", "Delete Account", "Sign Out",
+])
+@pytest.mark.parametrize("approved", [frozenset(), frozenset({"true_tone"})])
+def test_destructive_rows_are_refused_in_mutation_mode(text, approved):
+    phone = FakePhone({"a": [row(text, 0.5)]}, "a")
+    with pytest.raises(Refused, match="destructive"):
+        Navigator(phone.controller(), False, approved).tap_text(text)
+    assert phone.count("tap") == 0
+
+
+def page(title, *rows):
+    return [HEADER, row(title, 0.075, x=0.35), *rows]
+
+
+@pytest.mark.parametrize("item, rows, text", [
+    ("true_tone", page("Display & Brightness", row("True Tone", 0.4, toggle="ON")), "True Tone"),
+    ("auto_lock", page("Auto-Lock", row("1 Minute", 0.4)), "1 Minute"),
+    ("5g_mode", page("Voice & Data", row("5G Auto", 0.4)), "5G Auto"),
+    ("system_services_location",
+     page("System Services", row("Improve Maps", 0.4, toggle="ON")), "Improve Maps"),
+    ("location_services", page("Location Services", row("Weather", 0.4)), "Weather"),
+    ("location_services",
+     [row("‹ Location Services", 0.075, w=0.1), row("Weather", 0.075, x=0.4), row("Never", 0.4)],
+     "Never"),
+])
+def test_approved_items_gate_switches_and_pickers(item, rows, text):
+    phone = FakePhone({"a": rows}, "a")
+    Navigator(phone.controller(), False, frozenset({item})).tap_text(text)
+    assert phone.count("tap") == 1
+    phone = FakePhone({"a": rows}, "a")
+    with pytest.raises(Refused, match="approved items"):
+        Navigator(phone.controller(), False, frozenset({"keyboard_haptics"})).tap_text(text)
+    assert phone.count("tap") == 0
+
+
+@pytest.mark.parametrize("item, rows, text", [
+    ("auto_lock", page("Display & Brightness", row("Dark", 0.4)), "Dark"),
+    ("background_app_refresh",
+     page("Background App Refresh", row("Some App", 0.4, toggle="ON")), "Some App"),
+    ("system_services_location",
+     page("System Services", row("Find My iPhone", 0.4, toggle="ON")), "Find My iPhone"),
+])
+def test_approval_does_not_spill_onto_neighbouring_settings(item, rows, text):
+    phone = FakePhone({"a": rows}, "a")
+    with pytest.raises(Refused):
+        Navigator(phone.controller(), False, frozenset({item})).tap_text(text)
+    assert phone.count("tap") == 0
+
+
+def test_approved_run_can_still_navigate():
+    phone = FakePhone({"a": page("General", row("About", 0.4))}, "a")
+    Navigator(phone.controller(), False, frozenset({"true_tone"})).tap_text("About")
+    assert phone.count("tap") == 1
+
+
+@pytest.mark.parametrize("read_only, x", [(False, "0.8550"), (None, "0.2500")])
+def test_switches_are_tapped_on_the_pill(read_only, x):
+    text, toggle = ("True Tone", "ON") if read_only is False else ("General", None)
+    phone = FakePhone({"a": [HEADER, row(text, 0.4, toggle=toggle)]}, "a")
+    Navigator(phone.controller(), bool(read_only), frozenset({"true_tone"})).tap_text(text)
+    assert next(call for call in phone.calls if call[0] == "tap")[1] == x
+
+
+def test_approved_items_come_from_flag_or_environment(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        server, "build_server",
+        lambda controller, read_only, approved: seen.append(approved)
+        or SimpleNamespace(run=lambda _: None),
+    )
+    monkeypatch.setenv("APPROVED_ITEMS", "auto_lock")
+    server.main(["--allow-mutations"])
+    server.main(["--allow-mutations", "--approved-items", "true_tone, 5g_mode"])
+    assert seen == [{"auto_lock"}, {"true_tone", "5g_mode"}]
+    with pytest.raises(SystemExit):
+        server.main(["--allow-mutations", "--approved-items", "typo"])
+
+
+def test_every_checklist_item_has_a_grant():
+    checklist = yaml.safe_load((REPO_ROOT / "checklist" / "battery-v1.yaml").read_text())
+    assert {item["id"] for item in checklist["items"]} == set(server.APPROVAL_GRANTS)

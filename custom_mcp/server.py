@@ -52,7 +52,9 @@ BACK_TITLES = frozenset((
 AMBIGUOUS_LABELS = frozenset(("settings", "mail", "back"))
 # SIM lines, tappable only under one of these page headers.
 SIM_LABELS = frozenset(("primary", "personal", "sim", "esim", "sims"))
-SIM_PAGES = frozenset(("cellular", "mobile service", "mobile data", "sims"))
+SIM_PAGES = frozenset(("cellular", "mobile service", "sims"))
+# Pages that list SIM lines as choices rather than as links.
+SIM_PICKER_PAGES = frozenset(("default voice line", "cellular data", "mobile data"))
 NOT_BACK = frozenset(("edit", "cancel", "done"))
 ALERT_BUTTONS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
 PICKER_TITLES = frozenset(("auto-lock", "voice & data", "fetch new data"))
@@ -62,6 +64,50 @@ DESTRUCTIVE_KEYWORDS = (
     "delete", "erase", "reset", "sign out", "log out", "transfer", "shut down",
     "clear history", "remove", "unpair", "stop sharing",
 )
+SWITCH_X = 0.855
+DISMISS_LABELS = frozenset(("cancel", "not now"))
+
+
+def _grant(switches=(), pages=(), options=None, parents=(), rows=None) -> dict:
+    """What one approved checklist item may tap.
+
+    switches: row labels allowed on any page. options: a regex over the row label, allowed
+    when the page title is in pages or the Back label is in parents. rows: "links" allows
+    any non-switch row on pages, "switches" allows any switch there.
+    """
+    return {"switches": frozenset(switches), "pages": frozenset(pages), "rows": rows,
+            "parents": frozenset(parents), "options": options and re.compile(options)}
+
+
+APPROVAL_GRANTS = {
+    "battery_health": _grant(),
+    "battery_usage_by_app": _grant(),
+    "auto_brightness": _grant(("auto-brightness",)),
+    "auto_lock": _grant(pages=("auto-lock",), options=r"never|\d+ (seconds?|minutes?)"),
+    "always_on_display": _grant(("always on display", "always on")),
+    "true_tone": _grant(("true tone",)),
+    "background_app_refresh": _grant(
+        pages=("background app refresh",), options=r"off|wi-fi( & (cellular|mobile) data)?"
+    ),
+    "mail_fetch": _grant(
+        pages=("fetch new data",), parents=("fetch new data",), rows="links",
+        options=r"push|fetch|manual|manually|automatically|hourly|every \d+ minutes",
+    ),
+    "5g_mode": _grant(pages=("voice & data",), options=r"5g on|5g auto|5g standalone|lte|4g"),
+    "location_services": _grant(
+        ("location services",), pages=("location services",), parents=("location services",),
+        rows="links", options=r"never|ask next time or when i share|while using the app",
+    ),
+    "system_services_location": _grant(pages=("system services",), rows="switches"),
+    "system_haptics": _grant(("system haptics",)),
+    "keyboard_haptics": _grant(("haptic",)),
+    "notification_app_count": _grant(
+        ("allow notifications",), pages=("notifications",), rows="links"
+    ),
+    "power_mode": _grant(("adaptive power", "adaptive power mode", "low power mode")),
+}
+# Never granted by a page-wide rule.
+PROTECTED_SWITCHES = frozenset(("find my iphone", "emergency calls & sos"))
 ROOT_MARKERS = (
     "general", "battery", "display & brightness", "wi-fi", "bluetooth", "accessibility",
     "notifications", "sounds & haptics", "privacy & security", "apps", "cellular",
@@ -306,6 +352,51 @@ def is_inside_settings(capture: dict) -> bool:
     return len({_label(r) for r in rows} & known) >= 2
 
 
+def page_titles(capture: dict, row: dict) -> set[str]:
+    """Header labels of the current page, never the Back control."""
+    back = find_back_row(capture)
+    return {
+        _label(r) for r in capture.get("rows") or []
+        if _cy(r) < BACK_ZONE_BOTTOM and r is not row and not r.get("toggle")
+        and not is_chevron_back(r) and r is not back
+    }
+
+
+def check_not_destructive(row: dict) -> None:
+    """Applies in every mode."""
+    if any(keyword in _label(row) for keyword in DESTRUCTIVE_KEYWORDS):
+        raise Refused(f"REFUSED: '{row['text']}' is destructive and is never tapped.")
+
+
+def check_approved(capture: dict, row: dict, approved: frozenset[str]) -> None:
+    """Mutation mode: anything that is not navigation must belong to an approved item."""
+    try:
+        check_tap_allowed(capture, row)
+        return
+    except Refused:
+        pass
+    label = _label(row)
+    if label in DISMISS_LABELS:
+        return
+    titles = page_titles(capture, row)
+    back = find_back_row(capture)
+    parent = _label(back) if back else None
+    for item in approved:
+        grant = APPROVAL_GRANTS[item]
+        if label in grant["switches"]:
+            return
+        on_page = bool(titles & grant["pages"])
+        if on_page and grant["rows"] == "links" and not row.get("toggle"):
+            return
+        if on_page and grant["rows"] == "switches" and row.get("toggle"):
+            if label not in PROTECTED_SWITCHES:
+                return
+        if (on_page or parent in grant["parents"]) and grant["options"]:
+            if grant["options"].fullmatch(label):
+                return
+    raise Refused(f"REFUSED: '{row['text']}' is not covered by the approved items.")
+
+
 def check_tap_allowed(capture: dict, row: dict) -> None:
     """Raise Refused unless tapping row is positively known to be navigation."""
     def refuse(why: str) -> None:
@@ -329,11 +420,9 @@ def check_tap_allowed(capture: dict, row: dict) -> None:
     if label == "wi-fi" and is_settings_root(capture):
         return
     if label in SIM_LABELS:
-        if any(
-            _cy(r) < BACK_ZONE_BOTTOM and _label(r) in SIM_PAGES
-            for r in capture.get("rows") or []
-            if r is not row
-        ):
+        titles = page_titles(capture, row)
+        ticked = any(mark in r["text"] for r in capture.get("rows") or [] for mark in "✓✔")
+        if titles & SIM_PAGES and not titles & SIM_PICKER_PAGES and not ticked:
             return
         refuse("is only navigation on the Mobile Service page")
     if label not in NAVIGATION_ALLOWLIST:
@@ -372,17 +461,33 @@ def icon_area_is_clear(capture: dict, icon: dict) -> bool:
 # --- Navigation -------------------------------------------------------------
 
 class Navigator:
-    def __init__(self, controller: MirrorController, read_only: bool = True):
+    def __init__(
+        self,
+        controller: MirrorController,
+        read_only: bool = True,
+        approved_items: frozenset[str] = frozenset(),
+    ):
+        unknown = set(approved_items) - set(APPROVAL_GRANTS)
+        if unknown:
+            raise ValueError(f"unknown approved items: {', '.join(sorted(unknown))}")
         self.controller = controller
         self.read_only = read_only
+        self.approved_items = frozenset(approved_items)
 
     def _settle(self, prev: dict, delay: float = TAP_SETTLE_S) -> dict:
         return self.controller.wait_for_settle(prev.get("image_hash"), delay)
 
     def _tap_row(self, capture: dict, row: dict, y_offset: float = 0.0) -> dict:
+        check_not_destructive(row)
         if self.read_only:
             check_tap_allowed(capture, row)
-        self.controller.tap(_cx(row), max(_cy(row) - y_offset, 0.0))
+        elif self.approved_items:
+            check_approved(capture, row, self.approved_items)
+        x = _cx(row)
+        # A switch flips from its pill at the right edge, not from its label.
+        if not self.read_only and row.get("toggle") in ("ON", "OFF") and not is_chevron_back(row):
+            x = SWITCH_X
+        self.controller.tap(x, max(_cy(row) - y_offset, 0.0))
         return self._settle(capture)
 
     def _key(self, name: str, capture: dict) -> dict:
@@ -499,11 +604,6 @@ class Navigator:
             if row:
                 try:
                     after = self._tap_row(capture, row)
-                    # Read-only never repeats a tap: the screen may have moved unnoticed.
-                    if not self.read_only and not screen_changed(capture, after):
-                        row = find_row(after, segment, NAV_BAR_BOTTOM)
-                        if row:
-                            after = self._tap_row(after, row)
                 except Refused as refusal:
                     reason = str(refusal)
                 else:
@@ -592,9 +692,13 @@ def find_settings_icon(capture: dict) -> dict | None:
 
 # --- MCP surface ------------------------------------------------------------
 
-def build_server(controller: MirrorController, read_only: bool = True) -> MCPServer:
+def build_server(
+    controller: MirrorController,
+    read_only: bool = True,
+    approved_items: frozenset[str] = frozenset(),
+) -> MCPServer:
     server = MCPServer("iphone-custom")
-    nav = Navigator(controller, read_only)
+    nav = Navigator(controller, read_only, approved_items)
 
     def tool(fn):
         server.add_tool(fn, structured_output=False)
@@ -664,9 +768,19 @@ def main(argv: list[str] | None = None) -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--read-only", action="store_true", help="refuse state-changing taps (default)")
     mode.add_argument("--allow-mutations", action="store_true", help="permit state-changing taps")
+    parser.add_argument(
+        "--approved-items",
+        help="comma-separated checklist ids that mutation mode may change (or APPROVED_ITEMS)",
+    )
     args = parser.parse_args(argv)
+    listed = args.approved_items
+    if listed is None:
+        listed = os.environ.get("APPROVED_ITEMS", "")
+    approved = frozenset(item.strip() for item in listed.split(",") if item.strip())
+    if approved - set(APPROVAL_GRANTS):
+        parser.error(f"unknown approved items: {', '.join(sorted(approved - set(APPROVAL_GRANTS)))}")
     allow = args.allow_mutations or (not args.read_only and os.environ.get("ALLOW_MUTATIONS") == "1")
-    build_server(MirrorController(), read_only=not allow).run("stdio")
+    build_server(MirrorController(), not allow, approved).run("stdio")
 
 
 if __name__ == "__main__":

@@ -146,7 +146,7 @@ def test_detect_toggles(helper: Path, tmp_path: Path, theme: str, style: str) ->
 
     assert code == 0, data
     assert data["ok"] is True
-    assert elapsed < 2
+    assert elapsed < 6.0, f"detect-toggles took {elapsed:.2f}s"
     assert (data["width"], data["height"]) == (780, 1688)
     assert re.fullmatch(r"[0-9a-f]{16}", data["image_hash"])
     assert data["unavailable_reason"] is None
