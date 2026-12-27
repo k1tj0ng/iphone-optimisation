@@ -364,13 +364,14 @@ def test_scroll_sends_w3c_touch_flick():
         "id": "finger1",
         "parameters": {"pointerType": "touch"},
         "actions": [
-            {"type": "pointerMove", "duration": 0, "x": 200, "y": 656},
+            {"type": "pointerMove", "duration": 0, "x": 200, "y": 576},
             {"type": "pointerDown", "button": 0},
-            {"type": "pointerMove", "duration": 120, "x": 200, "y": 144},
+            {"type": "pointerMove", "duration": 300, "x": 200, "y": 224},
+            {"type": "pause", "duration": 80},
             {"type": "pointerUp", "button": 0},
         ],
     }]
-    assert (up[0]["actions"][0]["y"], up[0]["actions"][2]["y"]) == (144, 656)
+    assert (up[0]["actions"][0]["y"], up[0]["actions"][2]["y"]) == (224, 576)
     assert not any(path.endswith("dragfromtoforduration") for path in fake.paths())
     assert fake.paths().count("/session/S1/window/size") == 1
     with pytest.raises(ValueError):

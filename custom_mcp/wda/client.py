@@ -554,7 +554,7 @@ class WDAClient:
             raise ValueError("direction must be 'down' or 'up'")
         width, height = window_size or self.window_size()
         x = int(width * 0.5)
-        start, end = (0.82, 0.18) if direction == "down" else (0.18, 0.82)
+        start, end = (0.72, 0.28) if direction == "down" else (0.28, 0.72)
         finger = {
             "type": "pointer",
             "id": "finger1",
@@ -562,7 +562,8 @@ class WDAClient:
             "actions": [
                 {"type": "pointerMove", "duration": 0, "x": x, "y": int(height * start)},
                 {"type": "pointerDown", "button": 0},
-                {"type": "pointerMove", "duration": 120, "x": x, "y": int(height * end)},
+                {"type": "pointerMove", "duration": 300, "x": x, "y": int(height * end)},
+                {"type": "pause", "duration": 80},
                 {"type": "pointerUp", "button": 0},
             ],
         }
