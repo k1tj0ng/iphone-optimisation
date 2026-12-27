@@ -671,6 +671,29 @@ def test_walk_refuses_second_tap_when_foreground_app_changes_mid_walk():
     assert len(drop.taps_sent()) == 1
 
 
+def test_switch_tap_hits_right_edge_pill_for_ocr_and_full_row_rects():
+    ocr_switch = el("True Tone", 250, "Switch", x=36, w=90, toggle="OFF")
+    long_ocr_switch = el("Motion Calibration & Distance", 250, "Switch", x=36, w=220, toggle="OFF")
+    full_row_switch = el("True Tone", 250, "Switch", x=36, w=330, toggle="OFF")
+
+    cases = (
+        (ocr_switch, "Display & Brightness", "true_tone", WIDTH * 0.855),
+        (long_ocr_switch, "System Services", "system_services_location", WIDTH * 0.855),
+        (full_row_switch, "Display & Brightness", "true_tone", 341.0),
+    )
+    for switch_el, title, item_id, expected_x in cases:
+        tapped: list[tuple[float, float]] = []
+
+        class RecordingClient(FakeClient):
+            def tap_point(self, x, y):
+                tapped.append((x, y))
+
+        client = RecordingClient({"root": page(title, switch_el)})
+        navigator(client, False, frozenset((item_id,))).tap_text(switch_el.label)
+        assert len(tapped) == 1
+        assert tapped[0][0] == pytest.approx(expected_x)
+
+
 def test_walk_detects_unchanged_screen_despite_ocr_jitter():
     jitter_root = [
         nav("Settings"),
