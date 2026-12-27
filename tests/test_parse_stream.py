@@ -484,3 +484,140 @@ def test_tool_calls_unlisted_without_init_tools(tmp_path, events):
     summary = parse_stream_jsonl(path, IDS)
     assert summary["init_tools"] == []
     assert sanitize_summary(summary)["tool_calls_by_name"] == {"_unlisted": 2}
+
+
+def timed_call(message_id, block_id, name, at, key="timestamp"):
+    event = tool_use(block_id, name)
+    if message_id is not None:
+        event["message"]["id"] = message_id
+    if at is not None:
+        event[key] = at
+    return event
+
+
+def tool_result(block_id, at, key="timestamp"):
+    block = {"type": "tool_result", "tool_use_id": block_id, "content": SECRET}
+    event = {"type": "user", "message": {"role": "user", "content": [block]}}
+    if at is not None:
+        event[key] = at
+    return event
+
+
+def stamp(seconds):
+    return f"2026-12-26T03:00:{seconds:06.3f}Z"
+
+
+def test_batched_tools_in_one_request(tmp_path):
+    path = write(
+        tmp_path,
+        init(("tap", "look")),
+        timed_call("msg_1", "t1", "tap", stamp(1)),
+        timed_call("msg_1", "t2", "tap", stamp(1.5)),
+        timed_call("msg_1", "t3", "look", stamp(2)),
+        tool_result("t1", stamp(2.25)),
+        tool_result("t2", stamp(3)),
+        tool_result("t3", stamp(4.004)),
+        {"type": "assistant", "message": {"id": "msg_2", "content": []}},
+        result("{}", num_turns=4),
+    )
+    summary = parse_stream_jsonl(path, IDS)
+    assert summary["api_requests"] == 2
+    assert summary["num_turns"] == 4
+    assert summary["tool_calls_total"] == 3
+    assert summary["tool_duration_s_by_name"] == {"tap": 2.0, "look": 1.0}
+
+    public = sanitize_summary(summary)
+    assert public["api_requests"] == 2
+    assert public["tool_duration_s_by_name"] == {"tap": 2.0, "look": 1.0}
+    assert SECRET not in json.dumps(public)
+
+
+def test_events_without_message_id_count_individually(tmp_path):
+    path = write(
+        tmp_path,
+        timed_call(None, "t1", "tap", None),
+        timed_call("", "t2", "tap", None),
+        timed_call("msg_1", "t3", "tap", None),
+        timed_call("msg_1", "t4", "tap", None),
+    )
+    assert parse_stream_jsonl(path)["api_requests"] == 3
+
+
+def test_written_at_fallback_and_unmatched_or_non_positive_calls(tmp_path):
+    path = write(
+        tmp_path,
+        timed_call("m", "written", "a", stamp(1), "written_at"),
+        tool_result("written", stamp(2.5), "written_at"),
+        timed_call("m", "naive", "f", "2026-12-26T03:00:03"),
+        tool_result("naive", stamp(5)),
+        timed_call("m", "no_start", "b", None),
+        tool_result("no_start", stamp(9)),
+        timed_call("m", "no_end", "c", stamp(1)),
+        tool_result("no_end", None),
+        timed_call("m", "bad", "d", "yesterday"),
+        tool_result("bad", 12345),
+        timed_call("m", "backwards", "e", stamp(5)),
+        tool_result("backwards", stamp(4)),
+        tool_result("orphan", stamp(8)),
+    )
+    summary = parse_stream_jsonl(path)
+    assert summary["tool_duration_s_by_name"] == {"a": 1.5, "f": 2.0}
+
+
+def test_tool_durations_bucketed_like_counts(tmp_path):
+    path = write(
+        tmp_path,
+        init(("tap",)),
+        timed_call("m", "t1", "tap", stamp(0)),
+        timed_call("m", "t2", SECRET, stamp(0)),
+        timed_call("m", "t3", "Bash", stamp(0)),
+        tool_result("t1", stamp(1)),
+        tool_result("t2", stamp(1.1)),
+        tool_result("t3", stamp(2.2)),
+    )
+    public = sanitize_summary(parse_stream_jsonl(path))
+    assert public["tool_duration_s_by_name"] == {"tap": 1.0, "_unlisted": 1.2}
+    assert public["tool_calls_by_name"] == {"tap": 1, "_unlisted": 2}
+
+
+@pytest.mark.parametrize(
+    ("api_ms", "api_s", "non_api_s"),
+    [
+        (4321, 4.321, 8.179),
+        (12500, 12.5, 0.0),
+        (13000, 13.0, None),
+        (None, None, None),
+        (float("nan"), None, None),
+    ],
+)
+def test_api_durations(tmp_path, api_ms, api_s, non_api_s):
+    extra = {} if api_ms is None else {"duration_api_ms": api_ms}
+    summary = parse_stream_jsonl(write(tmp_path, result("{}", **extra)), IDS)
+    assert summary["duration_api_s"] == api_s
+    assert summary["non_api_duration_s"] == non_api_s
+    public = sanitize_summary(summary)
+    for key in ("duration_api_ms", "duration_api_s", "non_api_duration_s", "api_requests"):
+        assert public[key] == summary[key]
+
+
+def test_non_api_duration_needs_wall_clock(tmp_path):
+    path = write(tmp_path, result("{}", duration_ms=None, duration_api_ms=100))
+    assert parse_stream_jsonl(path)["non_api_duration_s"] is None
+
+
+def test_batched_sequential_calls_are_not_double_counted(tmp_path):
+    path = write(
+        tmp_path,
+        timed_call("msg_1", "t1", "tap", stamp(0)),
+        timed_call("msg_1", "t2", "swipe", stamp(0.1)),
+        timed_call("msg_1", "t3", "look", stamp(0.2)),
+        tool_result("t1", stamp(3)),
+        tool_result("t2", stamp(5)),
+        tool_result("t3", stamp(9)),
+        # A later request starts from its own tool_use, not the previous result.
+        timed_call("msg_2", "t4", "tap", stamp(20)),
+        tool_result("t4", stamp(21)),
+    )
+    durations = parse_stream_jsonl(path)["tool_duration_s_by_name"]
+    assert durations == {"tap": 4.0, "swipe": 2.0, "look": 4.0}
+    assert sum(durations.values()) == 10.0

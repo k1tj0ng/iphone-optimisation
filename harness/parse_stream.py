@@ -10,6 +10,7 @@ import argparse
 import json
 import math
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -121,6 +122,38 @@ def _non_builtin_plugins(plugins: object) -> list[str]:
     return names
 
 
+def _event_time(event: dict) -> datetime | None:
+    for key in ("timestamp", "written_at"):
+        try:
+            moment = datetime.fromisoformat(event.get(key))
+        except (TypeError, ValueError):
+            continue
+        return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _tool_durations(
+    calls: dict[str, tuple[str, datetime]], finished: dict[str, datetime]
+) -> dict[str, float]:
+    """Sum the time from each `tool_use` to its `tool_result`, per tool name.
+
+    `finished` is in arrival order. A call starts no earlier than the previous
+    result, so calls batched in one message do not count their queueing twice.
+    """
+    totals: dict[str, float] = {}
+    latest: datetime | None = None
+    for block_id, ended in finished.items():
+        if block_id in calls:
+            name, started = calls[block_id]
+            if latest:
+                started = max(started, latest)
+            seconds = (ended - started).total_seconds()
+            if seconds > 0:
+                totals[name] = totals.get(name, 0.0) + seconds
+        latest = max(latest, ended) if latest else ended
+    return {name: round(total, 2) for name, total in totals.items()}
+
+
 def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -> dict:
     """Summarise a stream-json transcript. Non-JSON and blank lines are ignored."""
     loaded_tools_count = None
@@ -131,6 +164,10 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
     hook_events_count = 0
     tool_names: dict[object, str] = {}
     result: dict | None = None
+    message_ids: set[str] = set()
+    anonymous_requests = 0
+    call_starts: dict[str, tuple[str, datetime]] = {}
+    call_ends: dict[str, datetime] = {}
 
     with Path(path).open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -159,13 +196,29 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
                         if isinstance(server.get("name"), str)
                     ]
             elif kind == "assistant":
-                for block in _as_list(_as_dict(event.get("message")).get("content")):
+                message = _as_dict(event.get("message"))
+                message_id = message.get("id")
+                if isinstance(message_id, str) and message_id:
+                    message_ids.add(message_id)
+                else:
+                    anonymous_requests += 1
+                moment = _event_time(event)
+                for block in _as_list(message.get("content")):
                     block = _as_dict(block)
                     if block.get("type") == "tool_use":
                         # Keyed by block id so a re-emitted block counts once.
                         block_id, name = block.get("id"), block.get("name")
                         key = block_id if isinstance(block_id, str) else len(tool_names)
                         tool_names[key] = name if isinstance(name, str) and name else "unknown"
+                        if isinstance(block_id, str) and moment:
+                            call_starts.setdefault(block_id, (tool_names[key], moment))
+            elif kind == "user":
+                moment = _event_time(event)
+                for block in _as_list(_as_dict(event.get("message")).get("content")):
+                    block = _as_dict(block)
+                    block_id = block.get("tool_use_id")
+                    if block.get("type") == "tool_result" and isinstance(block_id, str) and moment:
+                        call_ends.setdefault(block_id, moment)
             elif kind == "result":
                 result = event
 
@@ -194,6 +247,10 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
     status = report.get("status")
     modified = report.get("settings_modified")
     duration_ms = _as_int(final.get("duration_ms"))
+    duration_api_ms = _as_int(final.get("duration_api_ms"))
+    non_api_duration_s = None
+    if duration_ms is not None and duration_api_ms is not None and duration_ms >= duration_api_ms:
+        non_api_duration_s = round((duration_ms - duration_api_ms) / 1000.0, 3)
 
     return {
         "loaded_tools_count": loaded_tools_count,
@@ -207,6 +264,11 @@ def parse_stream_jsonl(path: Path, expected_item_ids: list[str] | None = None) -
         "tool_calls_by_name": by_name,
         "duration_ms": duration_ms,
         "duration_s": None if duration_ms is None else duration_ms / 1000,
+        "duration_api_ms": duration_api_ms,
+        "duration_api_s": None if duration_api_ms is None else round(duration_api_ms / 1000, 3),
+        "non_api_duration_s": non_api_duration_s,
+        "api_requests": len(message_ids) + anonymous_requests,
+        "tool_duration_s_by_name": _tool_durations(call_starts, call_ends),
         "num_turns": _as_int(final.get("num_turns")),
         "total_cost_usd": _as_number(final.get("total_cost_usd")),
         # A missing result (killed run) and `error_*` subtypes are failures too.
@@ -241,13 +303,13 @@ def sanitize_summary(summary: dict, checklist_path: Path = DEFAULT_CHECKLIST) ->
         return value if pattern.fullmatch(value) else REDACTED
 
     init_tools = set(_as_list(summary.get("init_tools")))
-    by_name: dict[str, int] = {}
-    for name, count in _as_dict(summary.get("tool_calls_by_name")).items():
-        if name not in init_tools:
-            safe_name = UNLISTED
-        else:
-            safe_name = label(name, _TOOL_NAME)
-        by_name[safe_name] = by_name.get(safe_name, 0) + int(count)
+    def by_tool(values: object) -> dict:
+        """Sum per-tool numbers, bucketing names that `init` did not list."""
+        totals: dict = {}
+        for name, value in _as_dict(values).items():
+            safe_name = label(name, _TOOL_NAME) if name in init_tools else UNLISTED
+            totals[safe_name] = totals.get(safe_name, 0) + (_as_number(value) or 0)
+        return totals
 
     statuses = [s for i, s in _item_statuses(summary.get("result_json")).items() if i in known]
 
@@ -280,6 +342,10 @@ def sanitize_summary(summary: dict, checklist_path: Path = DEFAULT_CHECKLIST) ->
                 "tool_calls_total",
                 "duration_ms",
                 "duration_s",
+                "duration_api_ms",
+                "duration_api_s",
+                "non_api_duration_s",
+                "api_requests",
                 "num_turns",
                 "total_cost_usd",
             )
@@ -292,7 +358,11 @@ def sanitize_summary(summary: dict, checklist_path: Path = DEFAULT_CHECKLIST) ->
         ],
         "non_mcp_tools": [label(t, _TOOL_NAME) for t in _as_list(summary.get("non_mcp_tools"))],
         "non_builtin_plugins": [label(n) for n in _as_list(summary.get("non_builtin_plugins"))],
-        "tool_calls_by_name": by_name,
+        "tool_calls_by_name": by_tool(summary.get("tool_calls_by_name")),
+        "tool_duration_s_by_name": {
+            name: round(total, 2)
+            for name, total in by_tool(summary.get("tool_duration_s_by_name")).items()
+        },
         "usage": {
             key: _as_number(usage.get(key))
             for key in (*_USAGE_KEYS, "thinking_tokens", "total_context_tokens")
