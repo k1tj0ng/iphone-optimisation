@@ -36,7 +36,7 @@ NAVIGATION_ALLOWLIST = frozenset((
     "auto-lock", "always on", "always on display", "accessibility",
     "display & text size", "general", "background app refresh", "apps", "mail",
     "mail accounts", "fetch new data", "cellular", "mobile service",
-    "cellular data options", "mobile data options", "voice & data",
+    "cellular data options", "mobile data options", "mobile data", "voice & data",
     "privacy & security", "location services", "system services",
     "sounds & haptics", "keyboard feedback", "notifications", "about", "back",
 ))
@@ -45,6 +45,8 @@ BACK_TITLES = frozenset((
     "privacy & security", "location services", "sounds & haptics", "cellular",
     "mobile service", "apps", "mail", "mail accounts",
 ))
+# Labels that double as Home screen app names, so they never prove we are in Settings.
+AMBIGUOUS_LABELS = frozenset(("settings", "mail", "back"))
 NOT_BACK = frozenset(("edit", "cancel", "done"))
 ALERT_BUTTONS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
 PICKER_TITLES = frozenset(("auto-lock", "voice & data", "fetch new data"))
@@ -282,6 +284,22 @@ def is_picker_page(capture: dict) -> bool:
     return "background app refresh" in titles and not any(r.get("toggle") for r in rows)
 
 
+def is_inside_settings(capture: dict) -> bool:
+    """Positive evidence of Settings: the root, a known page header, or two section rows."""
+    if is_settings_root(capture):
+        return True
+    rows = capture.get("rows") or []
+    known = NAVIGATION_ALLOWLIST - AMBIGUOUS_LABELS
+    # "< Settings" is a Back control, unlike a bare "Settings" near the top of some other screen.
+    if any(
+        _cy(r) < BACK_ZONE_BOTTOM
+        and (_label(r) in known or (_label(r) == "settings" and is_chevron_back(r)))
+        for r in rows
+    ):
+        return True
+    return len({_label(r) for r in rows} & known) >= 2
+
+
 def check_tap_allowed(capture: dict, row: dict) -> None:
     """Raise Refused unless tapping row is positively known to be navigation."""
     def refuse(why: str) -> None:
@@ -305,6 +323,8 @@ def check_tap_allowed(capture: dict, row: dict) -> None:
         return
     if label not in NAVIGATION_ALLOWLIST:
         refuse("is not a known navigation row")
+    if label != "settings" and not is_inside_settings(capture):
+        refuse("is not on a confirmed Settings screen")
 
 
 def looks_like_home(capture: dict) -> bool:

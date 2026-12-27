@@ -73,6 +73,9 @@ class FakePhone:
 ROOT = [row("Settings", 0.14), row("General", 0.4), row("Accessibility", 0.5), row("Battery", 0.6)]
 
 
+HEADER = row("< Settings", 0.075, w=0.1)
+
+
 def test_format_screen_groups_rows_and_marks_toggles():
     capture = {"rows": [
         row("1 Minute", 0.31, x=0.7),
@@ -107,7 +110,7 @@ def test_guard_refuses_toggle_rows_and_their_line(toggle):
 @pytest.mark.parametrize("text", ["Display & Brightness", "Battery", "Auto-Lock", "Always On Display"])
 def test_guard_allows_navigation(text):
     target = row(text, 0.5)
-    check_tap_allowed({"rows": [target]}, target)
+    check_tap_allowed({"rows": [HEADER, target]}, target)
 
 
 def test_wifi_is_navigation_on_settings_root():
@@ -126,7 +129,7 @@ def test_toggle_tap_only_when_mutations_allowed():
 
 SETTINGS_SCREENS = {
     "root": ROOT,
-    "root2": [row("Camera", 0.3), row("Display & Brightness", 0.6)],
+    "root2": [row("Settings", 0.075, x=0.4), row("General", 0.2), row("Camera", 0.3), row("Display & Brightness", 0.6)],
     "display": [row("< Settings", 0.075), row("Auto-Lock", 0.4), row("30 Seconds", 0.4, x=0.7)],
     "lock": [row("< Back", 0.075), row("Auto-Lock", 0.075, x=0.4), row("30 Seconds ✓", 0.3)],
 }
@@ -156,7 +159,7 @@ def test_navigate_path_reports_partial_failure():
 
 @pytest.mark.parametrize("read_only, taps", [(True, 1), (False, 2)])
 def test_navigate_path_retries_only_when_mutations_allowed(read_only, taps):
-    phone = FakePhone({"a": [row("General", 0.4)]}, "a")
+    phone = FakePhone({"a": [HEADER, row("General", 0.4)]}, "a")
     result = Navigator(phone.controller(), read_only).navigate_path(["General"])
     assert "FAILED_AT: General" in result and "screen did not change" in result
     assert phone.count("tap") == taps
@@ -380,3 +383,21 @@ def test_press_back_taps_a_detected_back_button(label):
 
 def test_settings_root_with_left_aligned_title_is_still_root():
     assert server.is_settings_root({"rows": [row("Settings", 0.12), *ROOT[1:]]})
+
+
+def test_tap_text_mail_is_refused_on_home_and_allowed_in_settings_apps():
+    home = [row("Mail", 0.3), row("Settings", 0.5), row("Calendar", 0.3, x=0.6)]
+    phone = FakePhone({"home": home}, "home")
+    with pytest.raises(Refused, match="not on a confirmed Settings screen"):
+        Navigator(phone.controller()).tap_text("Mail")
+    assert phone.count("tap") == 0
+
+    apps = [row("Apps", 0.075, x=0.4, w=0.2), row("Mail", 0.4)]
+    phone = FakePhone({"apps": apps, "mail": [HEADER]}, "apps", taps={("apps", "Mail"): "mail"})
+    Navigator(phone.controller()).tap_text("Mail")
+    assert phone.current == "mail" and phone.count("tap") == 1
+
+
+def test_mobile_data_is_navigation():
+    target = row("Mobile Data", 0.5)
+    check_tap_allowed({"rows": [HEADER, target]}, target)
