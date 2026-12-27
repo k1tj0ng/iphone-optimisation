@@ -481,6 +481,9 @@ func detectToggle(_ pixels: Pixels, row: Box) -> String? {
 
 /// True when a thin accent-blue mark (a picker's selection tick) sits at the row's right edge.
 func detectCheckmark(_ pixels: Pixels, row: Box) -> Bool {
+    // A picker row's label ends well before the right-edge checkmark column; long footer
+    // paragraphs or right-aligned blue links ("About", "Charge to 100%") overlap it.
+    if row.x + row.w >= 0.82 { return false }
     let W = Double(pixels.width)
     let H = Double(pixels.height)
     let centerY = row.y + row.h / 2
@@ -489,20 +492,44 @@ func detectCheckmark(_ pixels: Pixels, row: Box) -> Bool {
     func clampX(_ v: Double) -> Int { max(0, min(pixels.width - 1, Int(v))) }
     func clampY(_ v: Double) -> Int { max(0, min(pixels.height - 1, Int(v))) }
 
+    let x0 = clampX(0.84 * W)
+    let x1 = clampX(0.96 * W)
+    let y0 = clampY((centerY - half) * H)
+    let y1 = clampY((centerY + half) * H)
+
     var colors: [(r: Double, g: Double, b: Double)] = []
-    for y in clampY((centerY - half) * H)...clampY((centerY + half) * H) {
-        for x in clampX(0.83 * W)...clampX(0.96 * W) { colors.append(pixels.rgb(x, y)) }
+    for y in y0...y1 {
+        for x in x0...x1 { colors.append(pixels.rgb(x, y)) }
     }
     let background = colors.sorted { luminance($0) < luminance($1) }[colors.count / 2]
-    let blue = colors.filter { c in
-        let p = hsv(c)
-        return p.h >= 195 && p.h <= 235 && p.s >= 0.45 && p.v >= 0.45
-            && max(abs(c.r - background.r), abs(c.g - background.g), abs(c.b - background.b))
-                >= 0.1
-    }.count
-    // A solid blue pill or button fills far more of the region than a stroke does.
-    let fraction = Double(blue) / Double(colors.count)
-    return blue >= 8 && fraction >= 0.012 && fraction <= 0.18
+
+    var blueCount = 0
+    var minBX = x1, maxBX = x0, minBY = y1, maxBY = y0
+    for y in y0...y1 {
+        for x in x0...x1 {
+            let c = pixels.rgb(x, y)
+            let p = hsv(c)
+            if p.h >= 195 && p.h <= 235 && p.s >= 0.45 && p.v >= 0.45
+                && max(abs(c.r - background.r), abs(c.g - background.g), abs(c.b - background.b))
+                    >= 0.1
+            {
+                blueCount += 1
+                if x < minBX { minBX = x }
+                if x > maxBX { maxBX = x }
+                if y < minBY { minBY = y }
+                if y > maxBY { maxBY = y }
+            }
+        }
+    }
+    // A solid blue pill or button fills far more of the region than a stroke does, and a real
+    // checkmark sits inside a compact, roughly square bounding box.
+    let fraction = Double(blueCount) / Double(colors.count)
+    guard blueCount >= 8 && fraction >= 0.012 && fraction <= 0.18 else { return false }
+    let bw = Double(maxBX - minBX + 1)
+    let bh = Double(maxBY - minBY + 1)
+    return bw >= 0.02 * W && bw <= 0.085 * W
+        && bh >= 0.02 * W && bh <= 0.085 * W
+        && bw / bh >= 0.55 && bw / bh <= 1.8
 }
 
 // MARK: - OCR pipeline

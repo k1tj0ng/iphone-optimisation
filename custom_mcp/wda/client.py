@@ -558,6 +558,8 @@ class WDAClient:
         width, height = window_size or self.window_size()
         x = int(width * 0.5)
         start, end = (0.72, 0.28) if direction == "down" else (0.28, 0.72)
+        end_y = int(height * end)
+        hold_y = end_y - 1 if direction == "down" else end_y + 1
         finger = {
             "type": "pointer",
             "id": "finger1",
@@ -565,8 +567,8 @@ class WDAClient:
             "actions": [
                 {"type": "pointerMove", "duration": 0, "x": x, "y": int(height * start)},
                 {"type": "pointerDown", "button": 0},
-                {"type": "pointerMove", "duration": 300, "x": x, "y": int(height * end)},
-                {"type": "pause", "duration": 80},
+                {"type": "pointerMove", "duration": 250, "x": x, "y": end_y},
+                {"type": "pointerMove", "duration": 100, "x": x, "y": hold_y},
                 {"type": "pointerUp", "button": 0},
             ],
         }

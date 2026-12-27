@@ -366,8 +366,8 @@ def test_scroll_sends_w3c_touch_flick():
         "actions": [
             {"type": "pointerMove", "duration": 0, "x": 200, "y": 576},
             {"type": "pointerDown", "button": 0},
-            {"type": "pointerMove", "duration": 300, "x": 200, "y": 224},
-            {"type": "pause", "duration": 80},
+            {"type": "pointerMove", "duration": 250, "x": 200, "y": 224},
+            {"type": "pointerMove", "duration": 100, "x": 200, "y": 223},
             {"type": "pointerUp", "button": 0},
         ],
     }]

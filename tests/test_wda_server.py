@@ -23,6 +23,7 @@ from custom_mcp.wda_server import (  # noqa: E402
     build_server,
     check_approved,
     check_tap_allowed,
+    find_element,
     format_wda_screen,
 )
 from harness import run_audit  # noqa: E402
@@ -598,3 +599,64 @@ def test_tap_text_still_taps_back():
     client = FakeClient({"root": xml_page("General")})
     navigator(client).tap_text("Settings")
     assert client.taps_sent() == [("tap", "Settings")]
+
+
+def test_find_element_does_not_fuzzy_match_short_names():
+    apps = page(
+        "Apps",
+        el("Firefox", 200),
+        el("Gmail", 260),
+        el("Google", 320),
+        el("verification for Siri Event Suggestions in Mail and", 380),
+    )
+    assert find_element(apps, "Mail") is None
+
+
+def test_bulleted_travel_sim_line_allowed_on_mobile_page():
+    line = el("• Travel", 200)
+    check_tap_allowed(page("Mobile", line), line, WIDTH, in_settings=True)
+
+
+def test_walk_detects_unchanged_screen_despite_ocr_jitter():
+    jitter_root = [
+        nav("Settings"),
+        el("Aeroplane Mode", 140),
+        el("Wi-Fi | Home ›", 200),
+        el("Bluetooth | On >", 260),
+        el("Mobile Service", 320),
+        el("Battery", 380),
+        el("General", 440),
+        el("Accessibility", 500),
+        el("Display & Brightness", 560),
+    ]
+    base_root = [
+        nav("Settings"),
+        el("Aeroplane Mode", 140),
+        el("Wi-Fi | Home >", 200),
+        el("Bluetooth | On >", 260),
+        el("Mobile Service", 320),
+        el("Battery", 380),
+        el("General", 440),
+        el("Accessibility", 500),
+        el("Display & Brightness", 560),
+    ]
+    client = FakeClient({"root": base_root, "jitter": jitter_root})
+    client.taps[("root", "Accessibility")] = "jitter"
+    out = navigator(client).navigate_path(["Accessibility", "Display & Text Size"])
+    assert "FAILED_AT: Accessibility" in out
+    assert "screen did not change after tap" in out
+
+
+def test_walk_rereads_once_without_retapping_on_slow_transition():
+    base_root = list(ROOT)
+    display_page = page("Display & Brightness", el("Auto-Lock", 200))
+    snapshots = iter([base_root, base_root, display_page])
+
+    class SlowTransitionClient(FakeClient):
+        def snapshot_screen(self, fast: bool = False):
+            return next(snapshots, display_page)
+
+    client = SlowTransitionClient({"root": base_root})
+    out = navigator(client).navigate_path(["Display & Brightness"])
+    assert "Auto-Lock" in out
+    assert client.taps_sent() == [("tap", "Display & Brightness")]
