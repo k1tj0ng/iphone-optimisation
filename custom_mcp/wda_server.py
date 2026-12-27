@@ -83,7 +83,7 @@ TICKS = ("✓", "✔")
 
 SIM_LINES = SIM_LABELS | {"travel"}
 _ALLOWLIST_COMPACT = frozenset(label.replace(" ", "") for label in NAVIGATION_ALLOWLIST)
-_PHONE_SIM_RE = re.compile(r"^\+?\d[\d\s-]{6,}$")
+_PHONE_SIM_RE = re.compile(r"^\+\d[\d\s()-]{6,}$")
 
 
 class Refused(ToolError):
@@ -466,7 +466,6 @@ class WDANavigator:
         self.sleep = sleep
         self._connected = False
         self._size: tuple[float, float] | None = None
-        self._verified_settings = False
 
     def connect(self) -> None:
         if not self._connected:
@@ -496,17 +495,12 @@ class WDANavigator:
         self.sleep(delay)
         return self.snapshot(fast=fast)
 
-    def _ensure_settings_foreground(self) -> None:
-        if self._verified_settings:
-            return
-        if self.client.active_app_bundle_id() != SETTINGS_BUNDLE_ID:
-            raise Refused(NOT_SETTINGS)
-
     def _click(
         self, elements: list[WDAElement], target: WDAElement, fast: bool = False
     ) -> list[WDAElement]:
         """Guard, then send exactly one tap; a failed tap is never retried another way."""
-        self._ensure_settings_foreground()
+        if self.client.active_app_bundle_id() != SETTINGS_BUNDLE_ID:
+            raise Refused(NOT_SETTINGS)
         check_not_destructive(elements, target)
         if self.read_only:
             check_tap_allowed(elements, target, self.width, in_settings=True)
@@ -535,7 +529,7 @@ class WDANavigator:
     def _search(
         self, elements: list[WDAElement], query: str
     ) -> tuple[list[WDAElement], WDAElement | None]:
-        """Scroll down up to 5 times looking for query, then back up."""
+        """Scroll down up to MAX_SEGMENT_SCROLLS times looking for query, then back up."""
         downs = 0
         for direction in ("down", "up"):
             for _ in range(MAX_SEGMENT_SCROLLS if direction == "down" else downs + 2):
@@ -639,17 +633,11 @@ class WDANavigator:
         if not path:
             raise ToolError("ERROR: path must not be empty")
         elements = self.settings_root() if from_root else self.snapshot()
-        self._verified_settings = (
-            self.client.active_app_bundle_id() == SETTINGS_BUNDLE_ID
-        )
-        try:
-            reached: list[str] = []
-            elements, segment, reason = self._walk(elements, path, reached)
-            if segment is not None:
-                return self._failure(reached, segment, reason, elements)
-            return format_wda_screen(elements)
-        finally:
-            self._verified_settings = False
+        reached: list[str] = []
+        elements, segment, reason = self._walk(elements, path, reached)
+        if segment is not None:
+            return self._failure(reached, segment, reason, elements)
+        return format_wda_screen(elements)
 
     def _return_to(
         self, elements: list[WDAElement], stack: list[str], depth: int
@@ -671,40 +659,33 @@ class WDANavigator:
         sections = []
         elements: list[WDAElement] | None = None  # None: position unknown
         stack: list[str] = []
-        try:
-            for path in paths:
-                header = f"=== PATH: {' > '.join(path)} ==="
-                try:
-                    if elements is not None:
-                        shared = 0
-                        while (
-                            shared < min(len(stack), len(path))
-                            and _norm(stack[shared]) == _norm(path[shared])
-                        ):
-                            shared += 1
-                        elements = self._return_to(elements, stack, shared)
-                    if elements is None:
-                        stack = []
-                        elements = self.settings_root()
-                        self._verified_settings = (
-                            self.client.active_app_bundle_id() == SETTINGS_BUNDLE_ID
-                        )
-                    elements, segment, reason = self._walk(elements, path[len(stack):], stack)
-                    if segment is None:
-                        body = format_wda_screen(elements)
-                    else:
-                        body = self._failure(stack, segment, reason, elements)
-                except (WDAError, ToolError) as error:
-                    segment = path[min(len(stack), len(path) - 1)]
-                    body = (
-                        f"REACHED: {' > '.join(stack) or '(none)'} | FAILED_AT: {segment}\n"
-                        f"Reason: {error}"
-                    )
-                    elements = None
-                    self._verified_settings = False
-                sections.append(f"{header}\n{body}")
-        finally:
-            self._verified_settings = False
+        for path in paths:
+            header = f"=== PATH: {' > '.join(path)} ==="
+            try:
+                if elements is not None:
+                    shared = 0
+                    while (
+                        shared < min(len(stack), len(path))
+                        and _norm(stack[shared]) == _norm(path[shared])
+                    ):
+                        shared += 1
+                    elements = self._return_to(elements, stack, shared)
+                if elements is None:
+                    stack = []
+                    elements = self.settings_root()
+                elements, segment, reason = self._walk(elements, path[len(stack):], stack)
+                if segment is None:
+                    body = format_wda_screen(elements)
+                else:
+                    body = self._failure(stack, segment, reason, elements)
+            except (WDAError, ToolError) as error:
+                segment = path[min(len(stack), len(path) - 1)]
+                body = (
+                    f"REACHED: {' > '.join(stack) or '(none)'} | FAILED_AT: {segment}\n"
+                    f"Reason: {error}"
+                )
+                elements = None
+            sections.append(f"{header}\n{body}")
         if return_home:
             try:
                 self.connect()
@@ -779,6 +760,7 @@ class WDANavigator:
         seen_norm: set[str] = set()
         swipes = 0
         limit = min(max(max_swipes, 0), 20)
+        stopped = False
         while True:
             lines = format_wda_screen(elements).split("\n")
             # Scrolling up reveals earlier rows, so new ones go in front.
@@ -787,6 +769,8 @@ class WDANavigator:
             body_norm = _screen_tokens(elements, nav_bar_bottom(elements))
             added_norm = body_norm - seen_norm
             seen_norm |= body_norm
+            if stopped:
+                break
             if stop_at_text and any(stop_at_text.casefold() in line.casefold() for line in lines):
                 break
             if swipes >= limit or (swipes > 0 and not added_norm):
@@ -794,7 +778,7 @@ class WDANavigator:
             previous, elements = elements, self._scroll(direction, fast=True)
             swipes += 1
             if _screens_similar(previous, elements, self.width):
-                break
+                stopped = True
         body = "\n".join(seen.values())
         return f"{body}\ntotal_unique_lines: {len(seen)}\nswipes_performed: {swipes}"
 

@@ -648,6 +648,29 @@ def test_scroll_and_collect_stops_at_end_despite_navbar_ocr_jitter():
     assert "swipes_performed: 1" in out
 
 
+def test_scroll_and_collect_merges_final_rows_before_stopping():
+    rows_a = [nav("Location Services")] + [el(f"App {i}", 160 + i * 40) for i in range(10)]
+    rows_b = [nav("Location Services")] + [el(f"App {i}", 160 + (i - 1) * 40) for i in range(1, 11)]
+    client = FakeClient({"root": rows_a, "end": rows_b}, scrolls={("root", "down"): "end"})
+    out = navigator(client).scroll_and_collect(direction="down", max_swipes=5)
+    assert "App 10" in out
+    assert "swipes_performed: 1" in out
+
+
+def test_walk_refuses_second_tap_when_foreground_app_changes_mid_walk():
+    client = settings_client()
+
+    class ForegroundDropClient(FakeClient):
+        def tap_point(self, x, y):
+            super().tap_point(x, y)
+            self.app = "com.example.OtherApp"
+
+    drop = ForegroundDropClient(client.screens, taps=client.taps)
+    out = navigator(drop).navigate_path(["Battery", "Battery Health"], from_root=True)
+    assert "foreground app is not Settings" in out
+    assert len(drop.taps_sent()) == 1
+
+
 def test_walk_detects_unchanged_screen_despite_ocr_jitter():
     jitter_root = [
         nav("Settings"),
