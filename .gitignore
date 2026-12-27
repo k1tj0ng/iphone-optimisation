@@ -10,6 +10,7 @@ node_modules/
 
 # Swift build artifacts
 .build/
+custom_mcp/native/bin/
 
 # Privacy: never commit raw iPhone captures, logs, or personal device data
 runs/

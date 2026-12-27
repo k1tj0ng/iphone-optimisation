@@ -5,6 +5,8 @@ description = "iOS battery-life audit automation via MCP and benchmark suite com
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "mcp>=2.4.1",
+    "pillow>=13.0.0",
     "pyyaml>=6.0.2",
 ]
 

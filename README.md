@@ -1,15 +1,51 @@
 # iphone-optimisation
 
-Automating iOS battery-life audits and setting optimizations from macOS via MCP (**Control Backends**), and benchmarking existing macOS iPhone Mirroring MCP servers against a custom-built Python + Swift tool on speed, API calls, token usage, and accuracy.
+Automating iOS battery-life audits and confirmation-gated setting changes from macOS via MCP (**Control Backends**), and benchmarking `mirroir-mcp@0.57.0` against a custom Python + Swift macOS iPhone Mirroring MCP server on speed, API requests, token usage, cost, and accuracy.
 
-## Project Stages
+## Setup
 
-1. **Stage 1 — Survey, Checklist & Smoke Test:** Survey existing iPhone Mirroring MCPs, author a researched 12–15 item **Battery Checklist**, and smoke-test the top candidates to choose a baseline.
-2. **Stage 2 — Benchmark Harness & Baseline:** Build a reproducible **Benchmark Harness** (`claude -p --output-format stream-json`) and collect baseline read-only **Audit Run** metrics.
-3. **Stage 3 — Custom Control Backend & A/B Comparison:** Build a custom Python (`uv`) + Swift iPhone Mirroring MCP targeting measured bottlenecks, benchmark it head-to-head against the baseline, and run a confirmation-gated **Apply Run**.
+Requires macOS 15+ with **iPhone Mirroring** connected, Screen Recording & Accessibility permissions granted, `uv`, `swiftc`, and `claude` CLI.
+
+```sh
+uv sync
+./custom_mcp/native/build.sh
+```
+
+## Usage
+
+Run a read-only **Audit Run** via the **Benchmark Harness**:
+
+```sh
+# Dry run (validates config and checklist without touching the phone)
+uv run python -m harness.run_audit --backend configs/mcp-custom.json --dry-run
+
+# Live isolated Audit Run (custom Control Backend)
+uv run python -m harness.run_audit --backend configs/mcp-custom.json --checklist checklist/battery-v1.yaml --max-turns 120 --timeout-seconds 900
+
+# Live isolated Audit Run (mirroir-mcp@0.57.0 baseline)
+uv run python -m harness.run_audit --backend configs/mcp-mirroir.json --checklist checklist/battery-v1.yaml --max-turns 120 --timeout-seconds 900
+```
+
+Preview or run a confirmation-gated **Apply Run** from a local audit report (requires an interactive TTY and explicit `APPLY` confirmation):
+
+```sh
+uv run python -m harness.run_apply --report runs/<run-dir>/report.json --dry-run
+uv run python -m harness.run_apply --report runs/<run-dir>/report.json
+```
+
+Run the test suite:
+
+```sh
+uv run pytest -q
+```
 
 ## Documentation
 
 - [GLOSSARY.md](./GLOSSARY.md) — canonical domain terminology
-- [docs/iphone-optimisation-plan.md](./docs/iphone-optimisation-plan.md) — phased implementation plan
-- [AGENTS.md](./AGENTS.md) — build-and-verify and privacy guardrails
+- [AGENTS.md](./AGENTS.md) — build-and-verify, branching, and privacy guardrails
+- [docs/mcp-survey.md](./docs/mcp-survey.md) — Stage 1 survey of iPhone Mirroring MCP servers
+- [docs/battery-checklist-sources.md](./docs/battery-checklist-sources.md) — verified Apple documentation references for [checklist/battery-v1.yaml](./checklist/battery-v1.yaml)
+- [docs/stage1-smoke-test.md](./docs/stage1-smoke-test.md) — Stage 1 smoke test results
+- [docs/stage2-baseline-report.md](./docs/stage2-baseline-report.md) — Stage 2 `mirroir-mcp@0.57.0` baseline report
+- [docs/benchmark-comparison.md](./docs/benchmark-comparison.md) — Stage 3 head-to-head A/B benchmark comparison
+- [docs/iphone-optimisation-plan.md](./docs/iphone-optimisation-plan.md) — phased project plan
