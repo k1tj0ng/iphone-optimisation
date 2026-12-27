@@ -401,3 +401,10 @@ def test_tap_text_mail_is_refused_on_home_and_allowed_in_settings_apps():
 def test_mobile_data_is_navigation():
     target = row("Mobile Data", 0.5)
     check_tap_allowed({"rows": [HEADER, target]}, target)
+
+
+def test_scrolled_settings_root_is_recognised_without_its_title():
+    rows = [row("Notifications", 0.3), row("Sounds & Haptics", 0.4), row("Privacy & Security", 0.5)]
+    assert server.is_settings_root({"rows": rows})
+    assert not server.is_settings_root({"rows": rows[:2]})
+    assert not server.is_settings_root({"rows": [HEADER, *rows]})

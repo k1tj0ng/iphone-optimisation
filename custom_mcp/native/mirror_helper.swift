@@ -159,12 +159,38 @@ func tap(_ x: Double, _ y: Double) throws -> CGPoint {
     return point
 }
 
+/// Scrolls at the window centre; negative pixels scroll down (finger moving up).
+func scroll(_ window: MirrorWindow, pixels: Int32, steps: Int, stepDelay: useconds_t) throws {
+    try postMouse(.mouseMoved, CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+    usleep(30_000)
+    var sent: Int32 = 0
+    for i in 1...steps {
+        usleep(stepDelay)
+        // Differences of the running total, so rounding never loses distance.
+        let total = Int32((Double(pixels) * Double(i) / Double(steps)).rounded())
+        guard
+            let event = CGEvent(
+                scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 1,
+                wheel1: total - sent, wheel2: 0, wheel3: 0)
+        else { throw HelperError("could not create scroll event") }
+        event.post(tap: .cghidEventTap)
+        sent = total
+    }
+    usleep(20_000)
+}
+
 func swipe(from: (Double, Double), to: (Double, Double), durationMs: Double) throws {
     let window = try prepareInput()
-    let start = screenPoint(window, from.0, from.1)
-    let end = screenPoint(window, to.0, to.1)
     let steps = max(2, Int((durationMs / 16.7).rounded()))
     let stepDelay = useconds_t(durationMs * 1000 / Double(steps))
+    // iPhone Mirroring scrolls on wheel events only; a vertical drag does not move lists.
+    if abs(to.1 - from.1) > abs(to.0 - from.0) {
+        try scroll(window, pixels: Int32((to.1 - from.1) * window.bounds.height * 1.4),
+            steps: steps, stepDelay: stepDelay)
+        return
+    }
+    let start = screenPoint(window, from.0, from.1)
+    let end = screenPoint(window, to.0, to.1)
     try postMouse(.mouseMoved, start)
     usleep(30_000)
     try postMouse(.leftMouseDown, start)

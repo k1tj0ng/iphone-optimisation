@@ -25,8 +25,8 @@ HELPER_PATH = Path(__file__).resolve().parent / "native" / "bin" / "mirror_helpe
 
 SAME_LINE = 0.018
 TOGGLE_NEIGHBOUR = 0.03
-NAV_BAR_BOTTOM = 0.12
-BACK_ZONE_BOTTOM = 0.14
+NAV_BAR_BOTTOM = 0.18
+BACK_ZONE_BOTTOM = 0.20
 ICON_OFFSET = 0.045
 
 # Read-only mode taps only these (plus detected Back controls). Everything else is refused.
@@ -58,6 +58,8 @@ DESTRUCTIVE_KEYWORDS = (
 )
 ROOT_MARKERS = (
     "general", "battery", "display & brightness", "wi-fi", "bluetooth", "accessibility",
+    "notifications", "sounds & haptics", "privacy & security", "apps", "cellular",
+    "mobile service", "focus", "screen time",
 )
 
 
@@ -257,9 +259,10 @@ def is_settings_root(capture: dict) -> bool:
     rows = capture.get("rows") or []
     if any(is_chevron_back(row) for row in rows):
         return False
-    titled = any(_norm(row["text"]) == "settings" and _cy(row) < 0.2 for row in rows)
+    titled = any(_norm(row["text"]) == "settings" and _cy(row) < 0.25 for row in rows)
     present = {_norm(row["text"]) for row in rows}
-    return titled and sum(marker in present for marker in ROOT_MARKERS) >= 2
+    # A scrolled root has no title, so enough section rows identify it on their own.
+    return sum(marker in present for marker in ROOT_MARKERS) >= (2 if titled else 3)
 
 
 def looks_like_settings_subpage(capture: dict) -> bool:
