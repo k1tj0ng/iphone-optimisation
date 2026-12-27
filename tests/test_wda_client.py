@@ -1,5 +1,7 @@
 """WDA client and doctor tests. All HTTP goes through MockTransport."""
 
+import base64
+import io
 import json
 import subprocess
 import sys
@@ -7,6 +9,7 @@ from pathlib import Path
 
 import httpx2 as httpx
 import pytest
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -336,8 +339,6 @@ def test_actions_hit_expected_endpoints():
     client.press_home()
     client.click_element("E1")
     client.tap_point(3, 4)
-    client.scroll()
-    client.scroll("up")
 
     calls = [c[1:] for c in fake.calls]
     assert ("POST", "/session/S1/wda/apps/launch", {"bundleId": "com.apple.Preferences"}) in calls
@@ -345,14 +346,52 @@ def test_actions_hit_expected_endpoints():
     assert ("POST", "/wda/homescreen", None) in calls
     assert ("POST", "/session/S1/element/E1/click", None) in calls
     assert ("POST", "/session/S1/wda/tap/0", {"x": 3, "y": 4}) in calls
-    drags = [p for _, path, p in calls if path.endswith("dragfromtoforduration")]
-    assert drags[0] == pytest.approx(
-        {"fromX": 200, "fromY": 576, "toX": 200, "toY": 224, "duration": 0.25}
-    )
-    assert drags[1]["fromY"] == pytest.approx(224) and drags[1]["toY"] == pytest.approx(576)
+
+
+SIZE_ROUTE = {("GET", "/session/S1/window/size"): (200, {"width": 401, "height": 800})}
+ACTIONS = ("POST", "/session/S1/actions")
+
+
+def test_scroll_sends_w3c_touch_flick():
+    fake = FakeWDA(routes=dict(SIZE_ROUTE))
+    client = make_client(fake)
+    client.scroll()
+    client.scroll("up")
+
+    down, up = [c[3]["actions"] for c in fake.calls if c[2] == "/session/S1/actions"]
+    assert down == [{
+        "type": "pointer",
+        "id": "finger1",
+        "parameters": {"pointerType": "touch"},
+        "actions": [
+            {"type": "pointerMove", "duration": 0, "x": 200, "y": 656},
+            {"type": "pointerDown", "button": 0},
+            {"type": "pointerMove", "duration": 120, "x": 200, "y": 144},
+            {"type": "pointerUp", "button": 0},
+        ],
+    }]
+    assert (up[0]["actions"][0]["y"], up[0]["actions"][2]["y"]) == (144, 656)
+    assert not any(path.endswith("dragfromtoforduration") for path in fake.paths())
     assert fake.paths().count("/session/S1/window/size") == 1
     with pytest.raises(ValueError):
         client.scroll("sideways")
+
+
+@pytest.mark.parametrize("status", [404, 405, 501])
+def test_scroll_falls_back_to_drag(status):
+    fake = FakeWDA(routes={**SIZE_ROUTE, ACTIONS: error("unknown command", status)})
+    make_client(fake).scroll()
+    assert fake.calls[-1][2] == "/session/S1/wda/dragfromtoforduration"
+    assert fake.calls[-1][3] == pytest.approx(
+        {"fromX": 200.5, "fromY": 576, "toX": 200.5, "toY": 224, "duration": 0.25}
+    )
+
+
+def test_scroll_does_not_swipe_twice_on_other_errors():
+    fake = FakeWDA(routes={**SIZE_ROUTE, ACTIONS: error("unknown error", 500)})
+    with pytest.raises(WDAError):
+        make_client(fake).scroll()
+    assert fake.paths()[-1] == "/session/S1/actions"
 
 
 def test_tap_falls_back_to_renamed_route():
@@ -433,3 +472,178 @@ def test_doctor_handles_missing_tools(monkeypatch, capsys):
     assert doctor.main([], client=make_client(FakeWDA(down=[WIFI_HOST, "127.0.0.1"]))) == 1
     out = capsys.readouterr().out
     assert "[FAIL] xcode" in out and "next:" in out
+
+
+def ocr_row(text, x, y, toggle=None):
+    return {"text": text, "box": {"x": x, "y": y, "w": 0.2, "h": 0.02}, "toggle": toggle}
+
+
+OCR_ROWS = [
+    ocr_row("9:41", 0.1, 0.02),
+    ocr_row("<", 0.05, 0.08),
+    ocr_row("Battery", 0.4, 0.08),
+    ocr_row("Low Power Mode", 0.1, 0.3, "OFF"),
+    ocr_row("Adaptive Power", 0.1, 0.4, "ON"),
+    ocr_row("Optimised", 0.1, 0.5, "UNKNOWN"),
+    ocr_row("Battery Health", 0.1, 0.6),
+    ocr_row("Cancel", 0.4, 0.9),
+]
+
+
+def screenshot_reply():
+    buffer = io.BytesIO()
+    Image.new("RGB", (1200, 2400), "white").save(buffer, "PNG")
+    return (200, base64.b64encode(buffer.getvalue()).decode())
+
+
+def ocr_client(tmp_path, runner, routes=None, **kwargs):
+    helper = tmp_path / "mirror_helper"
+    helper.touch()
+    fake = FakeWDA(
+        routes={
+            ("GET", "/screenshot"): screenshot_reply(),
+            ("GET", "/session/S1/window/size"): (200, {"width": 400, "height": 800}),
+            ("GET", "/session/S1/source"): (200, XML_SOURCE),
+            **(routes or {}),
+        }
+    )
+    kwargs.setdefault("helper_path", helper)
+    return make_client(fake, ocr_runner=runner, **kwargs), fake
+
+
+def test_fast_ocr_snapshot(tmp_path):
+    seen = []
+
+    def runner(png_path, fast):
+        with Image.open(png_path) as image:
+            seen.append((png_path, image.size))
+        return {"ok": True, "rows": OCR_ROWS}
+
+    client, fake = ocr_client(tmp_path, runner)
+    elements = client.snapshot_screen()
+
+    [(png_path, size)] = seen
+    assert size == (450, 900) and not png_path.parent.exists()
+    assert "/session/S1/source" not in fake.paths()
+
+    bar = elements[0]
+    assert bar.type == "XCUIElementTypeNavigationBar" and bar.label == ""
+    assert bar.rect == {"x": 0, "y": 0, "width": 400, "height": pytest.approx(112)}
+    by_label = {e.label: e for e in elements[1:]}
+    assert "9:41" not in by_label
+    back = by_label["<"]
+    assert (back.type, back.name) == ("XCUIElementTypeButton", "BackButton")
+    for label, state in [
+        ("Low Power Mode", "OFF"), ("Adaptive Power", "ON"), ("Optimised", "UNKNOWN")
+    ]:
+        element = by_label[label]
+        assert element.type == "XCUIElementTypeSwitch"
+        assert element.toggle == element.value == state
+    health = by_label["Battery Health"]
+    assert health.type == "XCUIElementTypeStaticText" and health.value is None
+    assert health.rect == pytest.approx({"x": 40, "y": 480, "width": 80, "height": 16})
+    assert by_label["Cancel"].type == "XCUIElementTypeButton"
+
+
+def test_ocr_elements_work_with_the_server_guards(tmp_path):
+    from custom_mcp import wda_server
+
+    client, _ = ocr_client(tmp_path, lambda *_: {"rows": OCR_ROWS})
+    elements = client.snapshot_screen()
+    assert wda_server.find_back(elements, 400).label == "<"
+    assert wda_server.page_titles(elements, 400) == {"battery"}
+    assert wda_server.is_alert(elements)
+
+
+def test_no_navigation_bar_without_header(tmp_path):
+    client, _ = ocr_client(tmp_path, lambda *_: {"rows": [ocr_row("Battery", 0.1, 0.5)]})
+    assert [e.type for e in client.snapshot_screen()] == ["XCUIElementTypeStaticText"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [subprocess.CalledProcessError(1, "helper"), subprocess.TimeoutExpired("helper", 1),
+     ValueError("bad json")],
+)
+def test_ocr_failure_falls_back_and_cleans_up(tmp_path, failure):
+    seen = []
+
+    def runner(png_path, fast):
+        seen.append(png_path)
+        raise failure
+
+    client, fake = ocr_client(tmp_path, runner)
+    assert client.snapshot_screen()
+    assert fake.paths()[-1] == "/session/S1/source"
+    assert not seen[0].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "reply", [error("unknown command"), (200, None), (200, "bm90IGEgcG5n")]
+)
+def test_bad_screenshot_falls_back(tmp_path, reply):
+    client, fake = ocr_client(tmp_path, pytest.fail, routes={("GET", "/screenshot"): reply})
+    assert client.snapshot_screen()
+    assert fake.paths()[-1] == "/session/S1/source"
+
+
+@pytest.mark.parametrize("options", [{"use_fast_ocr": False}, {"helper_path": "/nonexistent/h"}])
+def test_fast_ocr_disabled(tmp_path, options):
+    client, fake = ocr_client(tmp_path, pytest.fail, **options)
+    assert client.snapshot_screen()
+    assert "/screenshot" not in fake.paths()
+
+
+def test_default_runner_invokes_helper(tmp_path, monkeypatch):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, json.dumps({"ok": True, "rows": []}), "")
+
+    monkeypatch.setattr(client_module.subprocess, "run", run)
+    client, _ = ocr_client(tmp_path, None)
+    assert client.snapshot_screen() == []
+    [[helper, verb, png]] = commands
+    assert (helper, verb) == (str(client.helper_path), "detect-toggles") and png.endswith(".png")
+
+
+@pytest.mark.parametrize("reply", [(200, None), error("unknown command"), error("boom", 500)])
+def test_session_settings_applied_once(reply):
+    path = "/session/S1/appium/settings"
+    fake = FakeWDA(routes={("POST", path): reply})
+    client = make_client(fake)
+    client.connect()
+    client.connect()
+    assert fake.paths().count(path) == 1
+    assert next(c[3] for c in fake.calls if c[2] == path) == {
+        "settings": {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}
+    }
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_fast_flag_reaches_helper(tmp_path, monkeypatch, fast):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, json.dumps({"rows": []}), "")
+
+    monkeypatch.setattr(client_module.subprocess, "run", run)
+    client, _ = ocr_client(tmp_path, None)
+    client.snapshot_screen(fast=fast)
+    assert ("--fast" in commands[0]) is fast
+
+
+def test_checkmark_rows_surface_tick(tmp_path):
+    rows = [
+        {**ocr_row("5G Auto", 0.1, 0.3), "checkmark": True},
+        {**ocr_row("5G On", 0.1, 0.4), "checkmark": False},
+        {**ocr_row("Push", 0.1, 0.5, "ON"), "checkmark": True},
+    ]
+    client, _ = ocr_client(tmp_path, lambda *_: {"rows": rows})
+    assert {e.label: (e.value, e.toggle) for e in client.snapshot_screen()} == {
+        "5G Auto": ("✓", None),
+        "5G On": (None, None),
+        "Push": ("ON ✓", "ON"),
+    }

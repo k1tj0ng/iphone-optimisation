@@ -246,6 +246,33 @@ def test_dimmed_light_switches(helper: Path, tmp_path: Path, style: str) -> None
             assert found[label] is None, (label, found[label])
 
 
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("theme", sorted(THEMES))
+def test_picker_checkmark(helper: Path, tmp_path: Path, theme: str, fast: bool) -> None:
+    colors = THEMES[theme]
+    accent = {"light": (0, 122, 255), "dark": (10, 132, 255)}[theme]
+    image = Image.new("RGB", (SIZE[0] * SCALE, SIZE[1] * SCALE), colors["page"])
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(
+        [v * SCALE for v in (16, 120, 374, 224)], 20 * SCALE, fill=colors["card"]
+    )
+    for label, mid in (("30 Seconds", 146), ("5 Minutes", 198)):
+        draw.text(
+            (32 * SCALE, mid * SCALE), label, font=font(17), fill=colors["text"], anchor="lm"
+        )
+    tick = [(340, 146), (345, 152), (355, 139)]
+    draw.line([(x * SCALE, y * SCALE) for x, y in tick], fill=accent, width=2 * SCALE)
+    path = tmp_path / "picker.png"
+    image.save(path)
+
+    code, data = run(helper, "detect-toggles", str(path), *(["--fast"] if fast else []))
+    assert code == 0, data
+    found = {row["text"]: (row["checkmark"], row["toggle"]) for row in data["rows"]}
+    assert found["30 Seconds"] == (True, None)
+    assert found["5 Minutes"] == (False, None)
+    assert all(isinstance(row["checkmark"], bool) for row in data["rows"])
+
+
 def test_status(helper: Path) -> None:
     code, data = run(helper, "status")
     assert code == 0, data

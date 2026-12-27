@@ -6,19 +6,37 @@ exception messages or logs.
 
 from __future__ import annotations
 
+import base64
+import io
+import json
 import logging
 import os
 import re
+import subprocess
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 from dotenv import load_dotenv
+from PIL import Image
 
 DEFAULT_USB_URL = "http://127.0.0.1:8100"
+DEFAULT_HELPER_PATH = Path(__file__).resolve().parents[1] / "native" / "bin" / "mirror_helper"
+
+# /source takes seconds on iOS 27; a downscaled screenshot plus OCR takes well under one.
+_OCR_WIDTH = 450
+_STATUS_BAR_PT = 47.0
+_TOP_BAND = 0.16
+_NAV_BAR_HEIGHT = 0.14
+# OCR rows carry no element type; these labels must be buttons for the alert guard to see them.
+_ALERT_BUTTON_LABELS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
+_SESSION_SETTINGS = {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}
 
 _TYPE_PREFIX = "XCUIElementType"
 _KEPT_TYPES = frozenset(
@@ -45,9 +63,10 @@ _REDACTIONS = (
 class WDAError(RuntimeError):
     """A WDA request failed. ``code`` is the W3C error string when WDA sent one."""
 
-    def __init__(self, message: str, code: str | None = None) -> None:
+    def __init__(self, message: str, code: str | None = None, status: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.status = status
 
 
 class WDAConnectionError(WDAError):
@@ -192,6 +211,67 @@ def parse_source_json(data: dict) -> list[WDAElement]:
     return _screen_order(elements)
 
 
+def _run_helper(helper_path: Path, png_path: Path, fast: bool = False) -> dict:
+    command = [str(helper_path), "detect-toggles", str(png_path)]
+    if fast:
+        command.append("--fast")
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(result.stdout)
+
+
+def _ocr_elements(rows: list[dict], width: float, height: float) -> list[WDAElement]:
+    """Map OCR rows (boxes normalised to 0..1) to elements in point coordinates."""
+
+    def element(kind: str, text: str, name: str, rect: tuple, toggle: str | None = None):
+        return WDAElement(
+            element_id="",
+            type=_TYPE_PREFIX + kind,
+            label=text,
+            name=name,
+            value=toggle,
+            enabled=True,
+            visible=True,
+            rect=dict(zip(("x", "y", "width", "height"), rect)),
+            toggle=toggle,
+        )
+
+    elements, has_header = [], False
+    for row in rows:
+        text, box = str(row["text"]), row["box"]
+        x, y, w, h = (float(box[key]) for key in ("x", "y", "w", "h"))
+        # The clock and battery would otherwise read as a page title.
+        if (y + h / 2) * height < _STATUS_BAR_PT:
+            continue
+        toggle = row.get("toggle")
+        stripped = text.strip()
+        is_back = (
+            y < _TOP_BAND and x < 0.35
+            and (stripped.startswith(("<", "\u2039")) or stripped.lower() == "back")
+        )
+        has_header = has_header or y < _TOP_BAND
+        kind, name = "StaticText", text
+        if toggle in ("ON", "OFF", "UNKNOWN"):
+            kind = "Switch"
+        elif is_back:
+            # A bare chevron has no words, so the name is what identifies it.
+            kind, name, toggle = "Button", "BackButton", None
+        else:
+            toggle = None
+            if stripped.lower().replace("\u2019", "'") in _ALERT_BUTTON_LABELS:
+                kind = "Button"
+        rect = (x * width, y * height, w * width, h * height)
+        item = element(kind, text, name, rect, toggle)
+        if row.get("checkmark") is True:
+            item.value = f"{item.value} ✓" if item.value else "✓"
+        elements.append(item)
+
+    elements = _screen_order(elements)
+    if has_header:
+        bar = (0.0, 0.0, width, height * _NAV_BAR_HEIGHT)
+        elements.insert(0, element("NavigationBar", "", "", bar))
+    return elements
+
+
 def _normalise_url(url: str | None) -> str | None:
     url = (url or "").strip().rstrip("/")
     if not url:
@@ -206,6 +286,9 @@ class WDAClient:
         usb_url: str | None = None,
         timeout_s: float = 10.0,
         http_client: httpx.Client | None = None,
+        use_fast_ocr: bool = True,
+        helper_path: Path | str | None = None,
+        ocr_runner: Callable[[Path, bool], dict] | None = None,
     ) -> None:
         load_dotenv()
         # httpx logs every request URL (and so the iPhone's IP) at INFO.
@@ -215,6 +298,11 @@ class WDAClient:
             wifi_url or os.environ.get("WDA_WIFI_URL") or os.environ.get("WDA_URL")
         )
         self.usb_url = _normalise_url(usb_url or os.environ.get("WDA_USB_URL") or DEFAULT_USB_URL)
+        self.use_fast_ocr = use_fast_ocr
+        self.helper_path = Path(helper_path or DEFAULT_HELPER_PATH)
+        self._ocr_runner = ocr_runner or (
+            lambda png, fast: _run_helper(self.helper_path, png, fast)
+        )
         self.active_url: str | None = None
         self.transport: str | None = None
         self.session_id: str | None = None
@@ -286,6 +374,17 @@ class WDAClient:
         if not session_id:
             raise WDAError("WDA did not return a session ID")
         self.session_id = str(session_id)
+        # Without these, taps and scrolls stall waiting for iOS to go quiet.
+        try:
+            self._send(
+                "POST",
+                f"/session/{self.session_id}/appium/settings",
+                {"settings": _SESSION_SETTINGS},
+            )
+        except WDAConnectionError:
+            raise
+        except WDAError:
+            pass
 
     # -- transport ----------------------------------------------------------
 
@@ -305,7 +404,10 @@ class WDAClient:
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            raise WDAError(f"WDA returned a non-JSON response (HTTP {response.status_code})")
+            raise WDAError(
+                f"WDA returned a non-JSON response (HTTP {response.status_code})",
+                status=response.status_code,
+            )
         value = body.get("value")
         code = value.get("error") if isinstance(value, dict) else None
         if code or response.status_code >= 400:
@@ -313,6 +415,7 @@ class WDAClient:
             raise WDAError(
                 _redact(f"WDA error (HTTP {response.status_code}) {code or ''}: {message[:200]}"),
                 code=code,
+                status=response.status_code,
             )
         return body
 
@@ -344,13 +447,50 @@ class WDAClient:
 
     # -- observation --------------------------------------------------------
 
-    def snapshot_screen(self) -> list[WDAElement]:
+    def snapshot_screen(self, fast: bool = False) -> list[WDAElement]:
+        """Elements on screen: from screenshot OCR when available, else from ``/source``.
+
+        ``fast`` trades OCR accuracy for speed.
+        """
+        if self.use_fast_ocr and self.helper_path.exists():
+            elements = self._snapshot_ocr(fast)
+            if elements is not None:
+                return elements
         source = self._request("GET", "/session/{sid}/source")
         if isinstance(source, dict):
             return parse_source_json(source)
         if isinstance(source, str):
             return parse_source_xml(source)
         raise WDAError("WDA returned an empty source")
+
+    def _snapshot_ocr(self, fast: bool) -> list[WDAElement] | None:
+        """``None`` when the screenshot or OCR step fails."""
+        try:
+            encoded = self._request("GET", "/screenshot")
+        except WDAConnectionError:
+            raise
+        except WDAError:
+            return None
+        if not isinstance(encoded, str):
+            return None
+        width, height = self.window_size()
+        try:
+            # The screenshot is personal data: it only ever exists inside this directory.
+            with tempfile.TemporaryDirectory() as directory:
+                png_path = Path(directory) / "screen.png"
+                with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+                    size = (_OCR_WIDTH, max(1, round(image.height * _OCR_WIDTH / image.width)))
+                    image.resize(size, Image.Resampling.BILINEAR).save(png_path)
+                result = self._ocr_runner(png_path, fast)
+            if not result.get("ok", True):
+                raise ValueError("helper reported failure")
+            return _ocr_elements(result["rows"], width, height)
+        except (
+            OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError
+        ) as exc:
+            # Only the type: the message could echo screen content.
+            logging.getLogger(__name__).warning("fast OCR failed (%s)", type(exc).__name__)
+            return None
 
     def window_size(self) -> tuple[float, float]:
         if self._window_size is None:
@@ -409,9 +549,29 @@ class WDAClient:
             self._request("POST", "/session/{sid}/wda/tap", point)
 
     def scroll(self, direction: str = "down", window_size: tuple[float, float] | None = None) -> None:
+        """Flick the screen with a W3C touch pointer, or drag on builds without ``/actions``."""
         if direction not in ("down", "up"):
             raise ValueError("direction must be 'down' or 'up'")
         width, height = window_size or self.window_size()
+        x = int(width * 0.5)
+        start, end = (0.82, 0.18) if direction == "down" else (0.18, 0.82)
+        finger = {
+            "type": "pointer",
+            "id": "finger1",
+            "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": x, "y": int(height * start)},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerMove", "duration": 120, "x": x, "y": int(height * end)},
+                {"type": "pointerUp", "button": 0},
+            ],
+        }
+        try:
+            self._request("POST", "/session/{sid}/actions", {"actions": [finger]})
+            return
+        except WDAError as exc:
+            if exc.status not in (404, 405, 501) or exc.code == "invalid session id":
+                raise
         start, end = (0.72, 0.28) if direction == "down" else (0.28, 0.72)
         self._request(
             "POST",

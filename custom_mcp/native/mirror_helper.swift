@@ -477,6 +477,34 @@ func detectToggle(_ pixels: Pixels, row: Box) -> String? {
     return faint.contains { isSwitchSized($0) && !isPlainCapsule($0) } ? "UNKNOWN" : nil
 }
 
+// MARK: - Checkmark detection
+
+/// True when a thin accent-blue mark (a picker's selection tick) sits at the row's right edge.
+func detectCheckmark(_ pixels: Pixels, row: Box) -> Bool {
+    let W = Double(pixels.width)
+    let H = Double(pixels.height)
+    let centerY = row.y + row.h / 2
+    let half = max(row.h * 0.65, 0.015)
+
+    func clampX(_ v: Double) -> Int { max(0, min(pixels.width - 1, Int(v))) }
+    func clampY(_ v: Double) -> Int { max(0, min(pixels.height - 1, Int(v))) }
+
+    var colors: [(r: Double, g: Double, b: Double)] = []
+    for y in clampY((centerY - half) * H)...clampY((centerY + half) * H) {
+        for x in clampX(0.83 * W)...clampX(0.96 * W) { colors.append(pixels.rgb(x, y)) }
+    }
+    let background = colors.sorted { luminance($0) < luminance($1) }[colors.count / 2]
+    let blue = colors.filter { c in
+        let p = hsv(c)
+        return p.h >= 195 && p.h <= 235 && p.s >= 0.45 && p.v >= 0.45
+            && max(abs(c.r - background.r), abs(c.g - background.g), abs(c.b - background.b))
+                >= 0.1
+    }.count
+    // A solid blue pill or button fills far more of the region than a stroke does.
+    let fraction = Double(blue) / Double(colors.count)
+    return blue >= 8 && fraction >= 0.012 && fraction <= 0.18
+}
+
 // MARK: - OCR pipeline
 
 let unavailableStates: Set<String> = [
@@ -553,6 +581,7 @@ func analyze(_ image: CGImage, _ options: CaptureOptions) throws -> [String: Any
                 "w": decimal(box.w), "h": decimal(box.h),
             ],
             "toggle": toggle as Any? ?? NSNull(),
+            "checkmark": eligible && toggle == nil && detectCheckmark(pixels, row: box),
         ]
     }
     var jpeg: Any = NSNull()
@@ -622,7 +651,7 @@ func warmup() throws {
 
 let usage =
     "usage: mirror_helper status | capture [--fast] [--include-image] [--jpeg-width N] "
-    + "[--jpeg-quality N] | detect-toggles <image> | tap <x> <y> | "
+    + "[--jpeg-quality N] | detect-toggles <image> [--fast] | tap <x> <y> | "
     + "swipe <x1> <y1> <x2> <y2> [--duration-ms N] | key <home|spotlight|escape> | warmup"
 
 func normalized(_ text: String) throws -> Double {
