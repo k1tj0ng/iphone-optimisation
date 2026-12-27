@@ -36,7 +36,11 @@ _TOP_BAND = 0.16
 _NAV_BAR_HEIGHT = 0.14
 # OCR rows carry no element type; these labels must be buttons for the alert guard to see them.
 _ALERT_BUTTON_LABELS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
-_SESSION_SETTINGS = {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}
+_SESSION_SETTINGS = {
+    "waitForIdleTimeout": 0,
+    "animationCoolOffTimeout": 0,
+    "screenshotQuality": 2,
+}
 
 _TYPE_PREFIX = "XCUIElementType"
 _KEPT_TYPES = frozenset(
@@ -542,6 +546,22 @@ class WDAClient:
         self._request("POST", f"/session/{{sid}}/element/{element_id}/click")
 
     def tap_point(self, x: float, y: float) -> None:
+        finger = {
+            "type": "pointer",
+            "id": "finger1",
+            "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": int(round(x)), "y": int(round(y))},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerUp", "button": 0},
+            ],
+        }
+        try:
+            self._request("POST", "/session/{sid}/actions", {"actions": [finger]})
+            return
+        except WDAError as exc:
+            if exc.status not in (404, 405, 501) or exc.code == "invalid session id":
+                raise
         point = {"x": x, "y": y}
         try:
             self._request("POST", "/session/{sid}/wda/tap/0", point)
@@ -557,7 +577,7 @@ class WDAClient:
             raise ValueError("direction must be 'down' or 'up'")
         width, height = window_size or self.window_size()
         x = int(width * 0.5)
-        start, end = (0.72, 0.28) if direction == "down" else (0.28, 0.72)
+        start, end = (0.78, 0.22) if direction == "down" else (0.22, 0.78)
         end_y = int(height * end)
         hold_y = end_y - 1 if direction == "down" else end_y + 1
         finger = {
@@ -567,8 +587,8 @@ class WDAClient:
             "actions": [
                 {"type": "pointerMove", "duration": 0, "x": x, "y": int(height * start)},
                 {"type": "pointerDown", "button": 0},
-                {"type": "pointerMove", "duration": 250, "x": x, "y": end_y},
-                {"type": "pointerMove", "duration": 100, "x": x, "y": hold_y},
+                {"type": "pointerMove", "duration": 200, "x": x, "y": end_y},
+                {"type": "pointerMove", "duration": 80, "x": x, "y": hold_y},
                 {"type": "pointerUp", "button": 0},
             ],
         }

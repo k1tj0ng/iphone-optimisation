@@ -615,6 +615,14 @@ def test_find_element_does_not_fuzzy_match_short_names():
 def test_bulleted_travel_sim_line_allowed_on_mobile_page():
     line = el("• Travel", 200)
     check_tap_allowed(page("Mobile", line), line, WIDTH, in_settings=True)
+    phone = el("+61 400 000 000", 240)
+    check_tap_allowed(page("Mobile", phone), phone, WIDTH, in_settings=True)
+    assert_refused(page("About", phone), phone)
+
+
+def test_ocr_space_split_allowlist_row_is_allowed():
+    row = el("Notif ications", 300)
+    check_tap_allowed(page("Settings", row), row, WIDTH, in_settings=True)
 
 
 def test_walk_detects_unchanged_screen_despite_ocr_jitter():

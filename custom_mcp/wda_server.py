@@ -44,8 +44,8 @@ SETTINGS_BUNDLE_ID = "com.apple.Preferences"
 SAME_ROW_PT = 18.0
 STATUS_BAR_BOTTOM = 47.0
 NAV_ZONE_BOTTOM = 140.0  # used only when no NavigationBar element is reported
-SETTLE_S = 0.45
-SCROLL_SETTLE_S = 0.12
+SETTLE_S = 0.25
+SCROLL_SETTLE_S = 0.06
 RETRY_SETTLE_S = 0.35
 MAX_LINE_CHARS = 90
 MAX_SEGMENT_SCROLLS = 8
@@ -82,6 +82,8 @@ TICKS = ("✓", "✔")
 
 
 SIM_LINES = SIM_LABELS | {"travel"}
+_ALLOWLIST_COMPACT = frozenset(label.replace(" ", "") for label in NAVIGATION_ALLOWLIST)
+_PHONE_SIM_RE = re.compile(r"^\+?\d[\d\s-]{6,}$")
 
 
 class Refused(ToolError):
@@ -388,12 +390,18 @@ def check_tap_allowed(
     heads = _heads(target)
     if "wi-fi" in heads and is_settings_root(elements, width):
         return
-    if any(head in SIM_LINES for head in heads):
+    if any(head in SIM_LINES or _PHONE_SIM_RE.match(head) for head in heads):
         titles = page_titles(elements, width)
         if titles & SIM_PAGES and not titles & SIM_PICKER_PAGES:
             return
         refuse("is only navigation on the Mobile Service page")
-    label = next((head for head in heads if head in NAVIGATION_ALLOWLIST), None)
+    label = next(
+        (
+            head for head in heads
+            if head in NAVIGATION_ALLOWLIST or head.replace(" ", "") in _ALLOWLIST_COMPACT
+        ),
+        None,
+    )
     if label is None:
         refuse("is not a known navigation row")
     if not (in_settings or is_inside_settings(elements, width)):
@@ -494,7 +502,9 @@ class WDANavigator:
         if self.client.active_app_bundle_id() != SETTINGS_BUNDLE_ID:
             raise Refused(NOT_SETTINGS)
 
-    def _click(self, elements: list[WDAElement], target: WDAElement) -> list[WDAElement]:
+    def _click(
+        self, elements: list[WDAElement], target: WDAElement, fast: bool = False
+    ) -> list[WDAElement]:
         """Guard, then send exactly one tap; a failed tap is never retried another way."""
         self._ensure_settings_foreground()
         check_not_destructive(elements, target)
@@ -516,7 +526,7 @@ class WDANavigator:
             ):
                 raise Refused(f"REFUSED: '{_text(target)}' has no tappable position.")
             self.client.tap_point(x, y)
-        return self._settle(SETTLE_S)
+        return self._settle(SETTLE_S, fast=fast)
 
     def _scroll(self, direction: str, fast: bool = False) -> list[WDAElement]:
         self.client.scroll(direction, self.size())
@@ -552,9 +562,9 @@ class WDANavigator:
         elements = self._scroll("up")
         return elements, find_element(elements, query, nav_bar_bottom(elements)) or found
 
-    def _back(self, elements: list[WDAElement]) -> list[WDAElement] | None:
+    def _back(self, elements: list[WDAElement], fast: bool = False) -> list[WDAElement] | None:
         button = find_back(elements, self.width)
-        return self._click(elements, button) if button else None
+        return self._click(elements, button, fast=fast) if button else None
 
     def settings_root(self) -> list[WDAElement]:
         self.connect()
@@ -603,13 +613,14 @@ class WDANavigator:
                 if index == len(path) - 1:
                     break
                 return elements, segment, "is a switch, not a page"
+            is_last = index == len(path) - 1
             try:
-                after = self._click(elements, target)
+                after = self._click(elements, target, fast=not is_last)
             except Refused as refusal:
                 return elements, segment, str(refusal)
             if _screens_similar(elements, after, self.width):
                 # A slow iOS push transition may still be animating; re-read once without re-tapping.
-                after = self._settle(RETRY_SETTLE_S)
+                after = self._settle(RETRY_SETTLE_S, fast=not is_last)
             changed = not _screens_similar(elements, after, self.width)
             elements = after
             if not changed:
@@ -645,7 +656,7 @@ class WDANavigator:
     ) -> list[WDAElement] | None:
         """Back out until depth pages of stack remain; None if that cannot be confirmed."""
         for _ in range(len(stack) - depth):
-            after = self._back(elements)
+            after = self._back(elements, fast=True)
             if after is None:
                 return None
             elements = after
@@ -763,7 +774,7 @@ class WDANavigator:
     ) -> str:
         if direction not in ("down", "up"):
             raise ToolError("ERROR: direction must be 'down' or 'up'")
-        elements = self.snapshot()
+        elements = self.snapshot(fast=True)
         seen: dict[str, str] = {}
         swipes = 0
         limit = min(max(max_swipes, 0), 20)
@@ -776,7 +787,7 @@ class WDANavigator:
                 break
             if swipes >= limit:
                 break
-            previous, elements = elements, self._scroll(direction)
+            previous, elements = elements, self._scroll(direction, fast=True)
             swipes += 1
             if _screens_similar(previous, elements, self.width):
                 break

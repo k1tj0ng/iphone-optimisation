@@ -345,7 +345,18 @@ def test_actions_hit_expected_endpoints():
     assert ("POST", "/session/S1/url", {"url": "App-Prefs:root=General"}) in calls
     assert ("POST", "/wda/homescreen", None) in calls
     assert ("POST", "/session/S1/element/E1/click", None) in calls
-    assert ("POST", "/session/S1/wda/tap/0", {"x": 3, "y": 4}) in calls
+    assert ("POST", "/session/S1/actions", {
+        "actions": [{
+            "type": "pointer",
+            "id": "finger1",
+            "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": 3, "y": 4},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerUp", "button": 0},
+            ],
+        }],
+    }) in calls
 
 
 SIZE_ROUTE = {("GET", "/session/S1/window/size"): (200, {"width": 401, "height": 800})}
@@ -364,14 +375,14 @@ def test_scroll_sends_w3c_touch_flick():
         "id": "finger1",
         "parameters": {"pointerType": "touch"},
         "actions": [
-            {"type": "pointerMove", "duration": 0, "x": 200, "y": 576},
+            {"type": "pointerMove", "duration": 0, "x": 200, "y": 624},
             {"type": "pointerDown", "button": 0},
-            {"type": "pointerMove", "duration": 250, "x": 200, "y": 224},
-            {"type": "pointerMove", "duration": 100, "x": 200, "y": 223},
+            {"type": "pointerMove", "duration": 200, "x": 200, "y": 176},
+            {"type": "pointerMove", "duration": 80, "x": 200, "y": 175},
             {"type": "pointerUp", "button": 0},
         ],
     }]
-    assert (up[0]["actions"][0]["y"], up[0]["actions"][2]["y"]) == (224, 576)
+    assert (up[0]["actions"][0]["y"], up[0]["actions"][2]["y"]) == (176, 624)
     assert not any(path.endswith("dragfromtoforduration") for path in fake.paths())
     assert fake.paths().count("/session/S1/window/size") == 1
     with pytest.raises(ValueError):
@@ -396,7 +407,10 @@ def test_scroll_does_not_swipe_twice_on_other_errors():
 
 
 def test_tap_falls_back_to_renamed_route():
-    fake = FakeWDA(routes={("POST", "/session/S1/wda/tap/0"): error("unknown command")})
+    fake = FakeWDA(routes={
+        ACTIONS: error("unknown command", 404),
+        ("POST", "/session/S1/wda/tap/0"): error("unknown command"),
+    })
     make_client(fake).tap_point(1, 2)
     assert fake.paths()[-1] == "/session/S1/wda/tap"
 
@@ -618,7 +632,11 @@ def test_session_settings_applied_once(reply):
     client.connect()
     assert fake.paths().count(path) == 1
     assert next(c[3] for c in fake.calls if c[2] == path) == {
-        "settings": {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}
+        "settings": {
+            "waitForIdleTimeout": 0,
+            "animationCoolOffTimeout": 0,
+            "screenshotQuality": 2,
+        }
     }
 
 
