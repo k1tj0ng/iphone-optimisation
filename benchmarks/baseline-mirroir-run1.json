@@ -1,0 +1,73 @@
+{
+  "loaded_tools_count": 20,
+  "hook_events_count": 0,
+  "tool_calls_total": 100,
+  "duration_ms": 437480,
+  "duration_s": 437.48,
+  "num_turns": 101,
+  "total_cost_usd": 0.4821141,
+  "is_error": false,
+  "init_model": "claude-sonnet-5-6",
+  "mcp_servers": [
+    {
+      "name": "mirroir",
+      "status": "connected"
+    }
+  ],
+  "non_mcp_tools": [],
+  "non_builtin_plugins": [],
+  "tool_calls_by_name": {
+    "mcp__mirroir__get_notes": 1,
+    "mcp__mirroir__describe_screen": 7,
+    "mcp__mirroir__tap": 25,
+    "mcp__mirroir__screenshot": 35,
+    "mcp__mirroir__swipe": 13,
+    "mcp__mirroir__press_back": 18,
+    "mcp__mirroir__press_home": 1
+  },
+  "usage": {
+    "input_tokens": 80,
+    "output_tokens": 13910,
+    "cache_creation_input_tokens": 46555,
+    "cache_read_input_tokens": 1566341,
+    "thinking_tokens": 3784,
+    "total_context_tokens": 1612976
+  },
+  "report_found": true,
+  "report_status": "partial",
+  "settings_modified": false,
+  "checklist_metrics": {
+    "expected_items": 15,
+    "reported_items": 15,
+    "verified_items": 14,
+    "skipped_items": 0,
+    "error_items": 1,
+    "verified_rate": 0.9333333333333333,
+    "completion_rate": 0.9333333333333333,
+    "missing_items_count": 0
+  },
+  "status_counts": {
+    "optimal": 8,
+    "suboptimal": 6,
+    "skipped": 0,
+    "error": 1
+  },
+  "errors": [
+    "[redacted]"
+  ],
+  "metadata": {
+    "timestamp_utc": "2026-12-27T00:11:29+00:00",
+    "backend_name": "mirroir",
+    "backend_config": "configs/mcp-mirroir.json",
+    "model": "claude-sonnet-5-6",
+    "checklist_path": "checklist/battery-v1.yaml",
+    "checklist_version": "1.1.0",
+    "max_turns": 120,
+    "exit_code": 0,
+    "wall_clock_seconds": 440.1,
+    "valid": true,
+    "failure_reasons": [],
+    "init_model": "claude-sonnet-5-6",
+    "total_cost_usd": 0.4821141
+  }
+}
