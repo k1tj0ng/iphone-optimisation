@@ -1,0 +1,89 @@
+{
+  "loaded_tools_count": 8,
+  "hook_events_count": 0,
+  "tool_calls_total": 49,
+  "duration_ms": 324401,
+  "duration_s": 324.401,
+  "duration_api_ms": 81806,
+  "duration_api_s": 81.806,
+  "non_api_duration_s": 242.595,
+  "api_requests": 37,
+  "num_turns": 50,
+  "total_cost_usd": 0.27175309999999997,
+  "is_error": false,
+  "init_model": "claude-sonnet-5-6",
+  "mcp_servers": [
+    {
+      "name": "custom",
+      "status": "connected"
+    }
+  ],
+  "non_mcp_tools": [],
+  "non_builtin_plugins": [],
+  "tool_calls_by_name": {
+    "mcp__custom__status": 1,
+    "mcp__custom__read_screen": 6,
+    "mcp__custom__press_home": 2,
+    "mcp__custom__open_settings": 1,
+    "mcp__custom__navigate_path": 12,
+    "mcp__custom__scroll_and_collect": 13,
+    "mcp__custom__tap_text": 11,
+    "mcp__custom__press_back": 3
+  },
+  "tool_duration_s_by_name": {
+    "mcp__custom__status": 0.14,
+    "mcp__custom__read_screen": 2.52,
+    "mcp__custom__press_home": 3.17,
+    "mcp__custom__open_settings": 4.15,
+    "mcp__custom__navigate_path": 96.74,
+    "mcp__custom__scroll_and_collect": 117.33,
+    "mcp__custom__tap_text": 14.09,
+    "mcp__custom__press_back": 4.72
+  },
+  "usage": {
+    "input_tokens": 74,
+    "output_tokens": 8982,
+    "cache_creation_input_tokens": 29132,
+    "cache_read_input_tokens": 652571,
+    "thinking_tokens": 3675,
+    "total_context_tokens": 681777
+  },
+  "report_found": true,
+  "report_status": "partial",
+  "settings_modified": false,
+  "checklist_metrics": {
+    "expected_items": 15,
+    "reported_items": 15,
+    "verified_items": 14,
+    "skipped_items": 0,
+    "error_items": 1,
+    "verified_rate": 0.9333333333333333,
+    "completion_rate": 0.9333333333333333,
+    "missing_items_count": 0
+  },
+  "status_counts": {
+    "optimal": 8,
+    "suboptimal": 6,
+    "skipped": 0,
+    "error": 1
+  },
+  "errors": [
+    "[redacted]",
+    "[redacted]"
+  ],
+  "metadata": {
+    "timestamp_utc": "2026-12-27T01:28:28+00:00",
+    "backend_name": "custom",
+    "backend_config": "configs/mcp-custom.json",
+    "model": "claude-sonnet-5-6",
+    "checklist_path": "checklist/battery-v1.yaml",
+    "checklist_version": "1.1.0",
+    "max_turns": 120,
+    "exit_code": 0,
+    "wall_clock_seconds": 326.3,
+    "valid": true,
+    "failure_reasons": [],
+    "init_model": "claude-sonnet-5-6",
+    "total_cost_usd": 0.27175309999999997
+  }
+}
