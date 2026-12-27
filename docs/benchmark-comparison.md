@@ -65,7 +65,7 @@ The results tables use attempts 4 and 5 only. The baseline needed four attempts 
 
 ## Stage 3 targets vs actuals
 
-Targets are from [`stage3-custom-mcp-design.md`](./stage3-custom-mcp-design.md). Actuals are means of the two v2 runs unless noted.
+Targets were set at the Stage 2 design checkpoint. Actuals are means of the two v2 runs unless noted.
 
 | Target | Goal | Actual | Result |
 |---|---|---|---|

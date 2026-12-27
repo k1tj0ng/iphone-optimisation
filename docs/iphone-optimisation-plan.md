@@ -18,10 +18,10 @@ Optimize a physical iPhone for battery life from macOS via **Control Backends** 
   - **Never commit** iPhone screenshots, raw `stream-json` logs, OCR dumps, or any personal iPhone data (notifications, Apple ID, phone number, app lists). All run artifacts under `runs/` and `tmp/` must be `.gitignore`d; only sanitized aggregate benchmark summaries (metrics JSON/Markdown) may be committed.
   - Never modify iOS Settings during an **Audit Run**.
 
-### Deferred / Unresolved Choices
+### Resolved Device & Stage Outcomes
 
-- **Target iPhone model & iOS version:** To be recorded at the start of Stage 1 (determines exact Settings paths, e.g., Always-On Display / ProMotion / Apple Intelligence availability).
-- **Stage 3 custom Control Backend architecture details:** Finalized at the Stage 2 -> Stage 3 design checkpoint based on measured baseline bottlenecks (e.g., screenshot resolution/token bloat, OCR vs. raw vision calls, batching/navigation latency).
+- **Target device:** iPhone 17 running iOS 27 via macOS 27.3.1 iPhone Mirroring.
+- **Stage 3 custom Control Backend:** Implemented in `custom_mcp/native/mirror_helper.swift` and `custom_mcp/server.py`, benchmarked in [docs/benchmark-comparison.md](./benchmark-comparison.md).
 
 ---
 
@@ -70,8 +70,7 @@ Optimize a physical iPhone for battery life from macOS via **Control Backends** 
    - Manually verify accuracy of the reported iOS settings against the real phone.
    - Analyze where time and tokens are spent (e.g., image token cost per screenshot, wasted navigation turns, OCR misses, click retries).
 3. **Stage 2 -> Stage 3 Design Checkpoint**
-   - File: `docs/stage3-custom-mcp-design.md` (and an ADR in `docs/adr/` if a non-obvious architectural trade-off is made)
-   - Translate measured Stage 2 bottlenecks into concrete design targets for the custom **Control Backend** (e.g., target % reduction in tokens and wall-clock time).
+   - Translated measured Stage 2 bottlenecks into Stage 3 benchmark targets (evaluated in `docs/benchmark-comparison.md`).
 
 **Stage 2 Gate:** **Benchmark Harness** produces verified, reproducible metrics; baseline **Audit Run** metrics and bottleneck analysis are documented; custom tool design targets are confirmed by the user.
 
@@ -106,9 +105,9 @@ Optimize a physical iPhone for battery life from macOS via **Control Backends** 
   - `git status` clean, remote points to public GitHub repo, `.gitignore` blocks test `.png`/`.jsonl` files in `runs/` (`git check-ignore runs/test.png runs/raw.jsonl`).
   - Smoke test via the winning MCP config demonstrably opens Settings, reads Battery Health %, and returns Home.
 - **Stage 2 verification:**
-  - `uv run python harness/run_audit.py --backend configs/mcp-<baseline>.json --checklist checklist/battery-v1.yaml` exits 0, writes gitignored `runs/.../raw.jsonl`, and produces a valid sanitized `summary.json` with non-zero token counts, API turn counts, wall-clock duration, and >=80% verified checklist item accuracy.
+  - `uv run python -m harness.run_audit --backend configs/mcp-<baseline>.json --checklist checklist/battery-v1.yaml` exits 0, writes gitignored `runs/.../raw.jsonl`, and produces a valid sanitized `summary.json` with non-zero token counts, API turn counts, wall-clock duration, and >=80% verified checklist item accuracy.
   - Unit tests (`uv run pytest`) validate `harness/parse_stream.py` against a recorded sample `stream-json` fixture.
 - **Stage 3 verification:**
   - Swift helper compiles cleanly (`./custom_mcp/native/build.sh`) and returns valid window bounds + OCR text on a live iPhone Mirroring window.
-  - `uv run python harness/run_audit.py --backend configs/mcp-custom.json --checklist checklist/battery-v1.yaml` completes the full **Audit Run** using the identical model and checklist, producing comparable metrics in `docs/benchmark-comparison.md`.
+  - `uv run python -m harness.run_audit --backend configs/mcp-custom.json --checklist checklist/battery-v1.yaml` completes the full **Audit Run** using the identical model and checklist, producing comparable metrics in `docs/benchmark-comparison.md`.
   - `harness/run_apply.py` refuses to mutate any setting without explicit user confirmation in the CLI prompt.
