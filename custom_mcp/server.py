@@ -38,7 +38,7 @@ NAVIGATION_ALLOWLIST = frozenset((
     "view all battery usage", "power mode", "charging", "display & brightness",
     "auto-lock", "always on", "always on display", "accessibility",
     "display & text size", "general", "background app refresh", "apps", "mail",
-    "mail accounts", "fetch new data", "cellular", "mobile service",
+    "mail accounts", "fetch new data", "cellular", "mobile", "mobile service",
     "cellular data options", "mobile data options", "mobile data", "voice & data",
     "privacy & security", "location services", "system services",
     "sounds & haptics", "keyboard feedback", "notifications", "about", "back",
@@ -46,13 +46,13 @@ NAVIGATION_ALLOWLIST = frozenset((
 BACK_TITLES = frozenset((
     "back", "settings", "battery", "general", "accessibility", "display & brightness",
     "privacy & security", "location services", "sounds & haptics", "cellular",
-    "mobile service", "apps", "mail", "mail accounts",
+    "mobile", "mobile service", "apps", "mail", "mail accounts",
 ))
 # Labels that double as Home screen app names, so they never prove we are in Settings.
 AMBIGUOUS_LABELS = frozenset(("settings", "mail", "back"))
 # SIM lines, tappable only under one of these page headers.
 SIM_LABELS = frozenset(("primary", "personal", "sim", "esim", "sims"))
-SIM_PAGES = frozenset(("cellular", "mobile service", "sims"))
+SIM_PAGES = frozenset(("cellular", "mobile", "mobile service", "sims"))
 # Pages that list SIM lines as choices rather than as links.
 SIM_PICKER_PAGES = frozenset(("default voice line", "cellular data", "mobile data"))
 NOT_BACK = frozenset(("edit", "cancel", "done"))

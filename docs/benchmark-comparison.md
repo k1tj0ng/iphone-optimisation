@@ -1,24 +1,72 @@
-# A/B Benchmark: `mirroir-mcp@0.57.0` vs Custom Control Backend
+# A/B/C Benchmark: `mirroir-mcp@0.57.0` vs Custom Mirroring vs Custom WDA Control Backend
 
-The custom Control Backend was about 20% faster and 48% cheaper than the baseline at the same verified rate. It missed the Stage 3 stretch goals for time, requests, tool calls, tokens, cost and run reliability. Each side has only two valid Audit Runs, so treat the means as indicative.
+Three **Control Backends** were benchmarked on the same iPhone 17 (iOS 27), the same 15-item **Battery Checklist** (`checklist/battery-v1.yaml` v1.1.0), and the same model (`claude-sonnet-5-6`) under full harness isolation (0 hooks, 0 non-MCP tools, 0 non-builtin plugins):
 
-Aggregate metrics only. Sources: [`baseline-mirroir-run1.json`](../benchmarks/baseline-mirroir-run1.json), [`baseline-mirroir-run2.json`](../benchmarks/baseline-mirroir-run2.json), [`custom-mcp-run1.json`](../benchmarks/custom-mcp-run1.json), [`custom-mcp-run2.json`](../benchmarks/custom-mcp-run2.json). Image counts and run-attempt history come from the gitignored local transcripts and run summaries.
+- **Custom Mirroring (`configs/mcp-custom.json`, 8 tools):** ~20% faster and 48% cheaper than `mirroir-mcp@0.57.0`, at the same 14/15 verified rate, but still requires macOS iPhone Mirroring foreground focus (100% Mac mouse/keyboard hijack).
+- **Custom WDA (`configs/mcp-wda.json`, 9 tools):** achieves **0% Mac mouse/keyboard hijack** (runs completely in the background over Wi-Fi or USB fallback) while cutting context tokens by **69%** vs `mirroir-mcp` (**-24%** vs Custom Mirroring), cutting cost by **54%** vs `mirroir-mcp` (**-11%** vs Custom Mirroring), and reaching a **96.7%** verified rate (15/15 on Run 1, 14/15 on Run 2). Run 2 (with nav-bar OCR jitter bounce fix) finished in `389.5 s`, `427k` tokens, `$0.216`, `24` API requests, `32` tool calls.
+
+Each backend has two valid **Audit Runs**, so treat the means as indicative.
+
+Aggregate metrics only. Sources: [`baseline-mirroir-run1.json`](../benchmarks/baseline-mirroir-run1.json), [`baseline-mirroir-run2.json`](../benchmarks/baseline-mirroir-run2.json), [`custom-mcp-run1.json`](../benchmarks/custom-mcp-run1.json), [`custom-mcp-run2.json`](../benchmarks/custom-mcp-run2.json), [`custom-wda-run1.json`](../benchmarks/custom-wda-run1.json), [`custom-wda-run2.json`](../benchmarks/custom-wda-run2.json). Image counts and run-attempt history come from the gitignored local transcripts and run summaries.
 
 ## Experimental setup
 
-| Parameter | Both sides |
+| Parameter | All three backends |
 |---|---|
 | Device | iPhone 17, iOS 27 |
-| Mirroring host | macOS 27.3.1, iPhone Mirroring |
+| Host | macOS 27.3.1 (iPhone Mirroring for mirroir/Custom; WebDriverAgent over Wi-Fi/USB for WDA) |
 | Model | `claude-sonnet-5-6` |
 | Battery Checklist | `checklist/battery-v1.yaml` v1.1.0, 15 items |
 | Turn cap / timeout | `--max-turns 120 --timeout-seconds 900` |
 | Isolation | 0 hooks, 0 non-MCP tools, 0 non-builtin plugins |
-| `settings_modified` | `false` in all four runs |
+| `settings_modified` | `false` in all six runs |
 
-The variable under test is the Control Backend: `configs/mcp-mirroir.json` (20 tools) against `configs/mcp-custom.json` (8 tools). `settings_modified` is the agent's own report.
+The variable under test is the Control Backend: `configs/mcp-mirroir.json` (20 tools) vs `configs/mcp-custom.json` (8 tools) vs `configs/mcp-wda.json` (9 tools). `settings_modified` is the agent's own report.
 
-## Results
+## 3-Way Summary (Means of 2 Valid Runs)
+
+| Metric | `mirroir-mcp@0.57.0` | Custom Mirroring | Custom WDA | WDA vs `mirroir` | WDA vs Custom Mirroring |
+|---|---:|---:|---:|---:|---:|
+| `duration_s` | 417.6 s | 333.8 s | 418.8 s (Run 2: 389.5 s) | +0.3% (-6.7% Run 2) | +25.5% (+16.7% Run 2) |
+| `duration_api_s` | 113.9 s | 80.3 s | 66.4 s (Run 2: 64.0 s) | **-41.7%** | **-17.3%** |
+| `non_api_duration_s` | 303.6 s | 253.5 s | 352.4 s (Run 2: 325.5 s) | +16.1% | +39.0% |
+| `api_requests` | 41.5 | 37.0 | **28.5** (Run 2: **24**) | **-31.3%** | **-23.0%** |
+| `tool_calls_total` | 102.5 | 50.5 | **39.5** (Run 2: **32**) | **-61.5%** | **-21.8%** |
+| `total_context_tokens` | 1,729,569 | 708,560 | **536,616** (Run 2: **426,857**) | **-69.0%** | **-24.3%** (-39.8% Run 2) |
+| `output_tokens` | 13,946 | 8,854 | **8,227** (Run 2: **7,996**) | **-41.0%** | **-7.1%** |
+| `total_cost_usd` | $0.519 | $0.270 | **$0.239** (Run 2: **$0.216**) | **-53.9%** | **-11.5%** (-20.0% Run 2) |
+| `verified_rate` | 93.3% (14/15) | 93.3% (14/15) | **96.7% (14.5/15)** | **+3.3 pp** | **+3.3 pp** |
+| Images sent to LLM | 28.5 | 6.0 | **0** | **-100%** | **-100%** |
+| Mac mouse/keyboard hijack | 100% | 100% | **0%** | **eliminated** | **eliminated** |
+
+### Custom WDA Per-Run Breakdown
+
+| Metric | WDA Run 1 (`6d04929`) | WDA Run 2 (`4fc6866`, bounce-fixed) | WDA Mean |
+|---|---:|---:|---:|
+| `duration_s` | 448.0 | 389.5 | 418.8 |
+| `wall_clock_seconds` | 449.9 | 391.3 | 420.6 |
+| `duration_api_s` | 68.7 | 64.0 | 66.4 |
+| `non_api_duration_s` | 379.3 | 325.5 | 352.4 |
+| `api_requests` | 33 | 24 | 28.5 |
+| `tool_calls_total` | 47 | 32 | 39.5 |
+| `num_turns` | 48 | 33 | 40.5 |
+| `total_context_tokens` | 646,374 | 426,857 | 536,616 |
+| `output_tokens` | 8,458 | 7,996 | 8,227 |
+| `total_cost_usd` | $0.262 | $0.216 | $0.239 |
+| `verified_rate` | 15/15 (100%) | 14/15 (93.3%) | 96.7% |
+| Optimal / suboptimal / error | 9 / 6 / 0 | 8 / 6 / 1 | 8.5 / 6 / 0.5 |
+| `read_screen` mean latency | 0.36 s (5 calls) | 0.31 s (3 calls) | 0.34 s |
+
+Note: WDA Run 1 and Run 2 ran over the automatic USB fallback (`pymobiledevice3 usbmux forward`, `/status` 28 ms); Wi-Fi WDA was also verified live (`wda.doctor` 4/4 pass, 25–132 ms) with identical 0% Mac hijack. Earlier pre-optimization WDA runs (`707.5 s`, `12/15`, `$0.412` prior to scroll-momentum, checkmark, and OCR fixes, and `451.5 s`, `14/15`, `$0.273` prior to W3C tap/`screenshotQuality=2`) were excluded from the 2-run mean, matching the v1-vs-v2 exclusion policy used for Custom Mirroring below.
+
+### Why WDA wall-clock sits around 390 s despite 0% Mac hijack and 40% fewer tokens
+
+Micro-benchmarks on the live iPhone 17 (iOS 27) show the exact platform floor:
+- WDA `GET /source` XML/JSON takes **5.8–12.6 s** on iOS 27, so `WDAClient` uses hybrid observation (`GET /screenshot` with `screenshotQuality=2`: ~197 ms + local Swift Vision `mirror_helper detect-toggles --fast`: ~125 ms = **~0.34 s/screen**).
+- WDA W3C `/actions` tap takes **~616 ms** (down from 1,159 ms for `/wda/tap/0`) and a zero-momentum W3C scroll takes **~1,074 ms** (down from 1,870–2,393 ms), compared to ~250 ms for local macOS `CGEvent` swipes in Custom Mirroring.
+- That ~800 ms/swipe iOS XCTest gesture floor accounts for the ~55 s wall-clock gap between WDA Run 2 (`389.5 s`) and Custom Mirroring (`333.8 s`), in exchange for **0% Mac mouse/keyboard hijack**, **0 images sent to the LLM**, **24 API turns**, **427k context tokens**, and **$0.216/run**.
+
+## Detailed Stage 3 A/B Results (`mirroir-mcp` vs Custom Mirroring)
 
 Change is the custom mean relative to the mirroir mean. A negative value means less.
 

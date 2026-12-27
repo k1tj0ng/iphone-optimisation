@@ -1,0 +1,88 @@
+{
+  "loaded_tools_count": 9,
+  "hook_events_count": 0,
+  "tool_calls_total": 32,
+  "duration_ms": 389525,
+  "duration_s": 389.525,
+  "duration_api_ms": 64020,
+  "duration_api_s": 64.02,
+  "non_api_duration_s": 325.505,
+  "api_requests": 24,
+  "num_turns": 33,
+  "total_cost_usd": 0.21636810000000004,
+  "is_error": false,
+  "init_model": "claude-sonnet-5-6",
+  "mcp_servers": [
+    {
+      "name": "wda",
+      "status": "connected"
+    }
+  ],
+  "non_mcp_tools": [],
+  "non_builtin_plugins": [],
+  "tool_calls_by_name": {
+    "mcp__wda__press_home": 2,
+    "mcp__wda__open_settings": 1,
+    "mcp__wda__inspect_paths": 6,
+    "mcp__wda__scroll_and_collect": 10,
+    "mcp__wda__press_back": 1,
+    "mcp__wda__tap_text": 4,
+    "mcp__wda__navigate_path": 5,
+    "mcp__wda__read_screen": 3
+  },
+  "tool_duration_s_by_name": {
+    "mcp__wda__press_home": 5.74,
+    "mcp__wda__open_settings": 2.99,
+    "mcp__wda__inspect_paths": 148.6,
+    "mcp__wda__scroll_and_collect": 113.5,
+    "mcp__wda__press_back": 1.49,
+    "mcp__wda__tap_text": 5.34,
+    "mcp__wda__navigate_path": 48.49,
+    "mcp__wda__read_screen": 0.92
+  },
+  "usage": {
+    "input_tokens": 48,
+    "output_tokens": 7996,
+    "cache_creation_input_tokens": 24008,
+    "cache_read_input_tokens": 402801,
+    "thinking_tokens": 3705,
+    "total_context_tokens": 426857
+  },
+  "report_found": true,
+  "report_status": "partial",
+  "settings_modified": false,
+  "checklist_metrics": {
+    "expected_items": 15,
+    "reported_items": 15,
+    "verified_items": 14,
+    "skipped_items": 0,
+    "error_items": 1,
+    "verified_rate": 0.9333333333333333,
+    "completion_rate": 0.9333333333333333,
+    "missing_items_count": 0
+  },
+  "status_counts": {
+    "optimal": 8,
+    "suboptimal": 6,
+    "skipped": 0,
+    "error": 1
+  },
+  "errors": [
+    "[redacted]"
+  ],
+  "metadata": {
+    "timestamp_utc": "2026-12-27T07:22:40+00:00",
+    "backend_name": "wda",
+    "backend_config": "configs/mcp-wda.json",
+    "model": "claude-sonnet-5-6",
+    "checklist_path": "checklist/battery-v1.yaml",
+    "checklist_version": "1.1.0",
+    "max_turns": 120,
+    "exit_code": 0,
+    "wall_clock_seconds": 391.3,
+    "valid": true,
+    "failure_reasons": [],
+    "init_model": "claude-sonnet-5-6",
+    "total_cost_usd": 0.21636810000000004
+  }
+}

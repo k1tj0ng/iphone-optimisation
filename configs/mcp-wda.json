@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wda": {
+      "command": "uv",
+      "args": ["run", "python", "-m", "custom_mcp.wda_server", "--read-only"]
+    }
+  }
+}
