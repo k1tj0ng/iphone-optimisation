@@ -22,6 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from custom_mcp.server import (
     ALERT_BUTTONS,
     AMBIGUOUS_LABELS,
+    APP_LIST_PAGES,
     APPROVAL_GRANTS,
     BACK_TITLES,
     DESTRUCTIVE_KEYWORDS,
@@ -76,7 +77,7 @@ NOISE_TYPES = frozenset((
 STATE_TYPES = frozenset((
     "XCUIElementTypeSlider", "XCUIElementTypeStepper", "XCUIElementTypeSegmentedControl",
     "XCUIElementTypePickerWheel", "XCUIElementTypeTextField", "XCUIElementTypeSecureTextField",
-    "XCUIElementTypeKey",
+    "XCUIElementTypeSearchField", "XCUIElementTypeKey",
 ))
 TARGET_PRIORITY = {SWITCH: 0, CELL: 1, BUTTON: 2}
 TICKS = ("✓", "✔")
@@ -396,6 +397,11 @@ def check_tap_allowed(
         if titles & SIM_PAGES and not titles & SIM_PICKER_PAGES:
             return
         refuse("is only navigation on the Mobile Service page")
+    if page_titles(elements, width) & APP_LIST_PAGES and (
+        in_settings or is_inside_settings(elements, width)
+    ):
+        if not any(k in head for head in heads for k in DESTRUCTIVE_KEYWORDS):
+            return
     label = next(
         (
             head for head in heads

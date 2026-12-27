@@ -108,10 +108,24 @@ def test_guard_refuses_toggle_rows_and_their_line(toggle):
             check_tap_allowed(capture, target)
 
 
-@pytest.mark.parametrize("text", ["Display & Brightness", "Battery", "Auto-Lock", "Always On Display"])
+@pytest.mark.parametrize("text", [
+    "Display & Brightness", "Battery", "Auto-Lock", "Always On Display",
+    "VPN & Device Management", "VPN", "DNS", "Data Mode", "Mobile Data Network",
+])
 def test_guard_allows_navigation(text):
     target = row(text, 0.5)
     check_tap_allowed({"rows": [HEADER, target]}, target)
+
+
+def test_guard_allows_app_rows_only_on_apps_page():
+    app_row = row("Example App", 0.4)
+    apps_page = [row("< Settings", 0.075), row("Apps", 0.075, x=0.4), app_row]
+    check_tap_allowed({"rows": apps_page}, app_row)
+    with pytest.raises(Refused):
+        check_tap_allowed({"rows": [HEADER, app_row]}, app_row)
+    toggle_row = row("Example App", 0.4, toggle="ON")
+    with pytest.raises(Refused):
+        check_tap_allowed({"rows": [row("< Settings", 0.075), row("Apps", 0.075, x=0.4), toggle_row]}, toggle_row)
 
 
 def test_wifi_is_navigation_on_settings_root():

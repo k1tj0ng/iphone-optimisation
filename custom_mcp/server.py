@@ -42,11 +42,14 @@ NAVIGATION_ALLOWLIST = frozenset((
     "cellular data options", "mobile data options", "mobile data", "voice & data",
     "privacy & security", "location services", "system services",
     "sounds & haptics", "keyboard feedback", "notifications", "about", "back",
+    "vpn & device management", "vpn", "dns", "data mode", "mobile data network",
+    "cellular data network", "network selection", "icloud", "private relay",
 ))
 BACK_TITLES = frozenset((
     "back", "settings", "battery", "general", "accessibility", "display & brightness",
     "privacy & security", "location services", "sounds & haptics", "cellular",
     "mobile", "mobile service", "apps", "mail", "mail accounts",
+    "vpn & device management", "vpn", "dns", "icloud",
 ))
 # Labels that double as Home screen app names, so they never prove we are in Settings.
 AMBIGUOUS_LABELS = frozenset(("settings", "mail", "back"))
@@ -55,6 +58,8 @@ SIM_LABELS = frozenset(("primary", "personal", "sim", "esim", "sims"))
 SIM_PAGES = frozenset(("cellular", "mobile", "mobile service", "sims"))
 # Pages that list SIM lines as choices rather than as links.
 SIM_PICKER_PAGES = frozenset(("default voice line", "cellular data", "mobile data"))
+# Pages whose non-switch rows are per-app navigation links.
+APP_LIST_PAGES = frozenset(("apps",))
 NOT_BACK = frozenset(("edit", "cancel", "done"))
 ALERT_BUTTONS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
 PICKER_TITLES = frozenset(("auto-lock", "voice & data", "fetch new data"))
@@ -425,6 +430,10 @@ def check_tap_allowed(capture: dict, row: dict) -> None:
         if titles & SIM_PAGES and not titles & SIM_PICKER_PAGES and not ticked:
             return
         refuse("is only navigation on the Mobile Service page")
+    if page_titles(capture, row) & APP_LIST_PAGES and is_inside_settings(capture):
+        ticked = any(mark in r["text"] for r in capture.get("rows") or [] for mark in "✓✔")
+        if not ticked and not any(k in label for k in DESTRUCTIVE_KEYWORDS):
+            return
     if label not in NAVIGATION_ALLOWLIST:
         refuse("is not a known navigation row")
     if label != "settings" and not is_inside_settings(capture):

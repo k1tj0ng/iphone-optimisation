@@ -261,6 +261,26 @@ def test_unknown_row_and_value_control_refused():
     assert_refused(page("General", row), row)
     slider = el("General", 200, "Slider")
     assert_refused(page("General", slider), slider)
+    search = el("Search", 160, "SearchField")
+    assert_refused(page("Apps", search), search)
+
+
+@pytest.mark.parametrize("label", [
+    "VPN & Device Management", "VPN", "DNS", "Data Mode", "Mobile Data Network", "Network Selection",
+])
+def test_network_settings_navigation_allowed(label):
+    row = el(label, 200)
+    check_tap_allowed(page("General", row), row, WIDTH)
+
+
+def test_apps_page_allows_non_switch_app_rows_only():
+    app = el("Example App", 240)
+    check_tap_allowed(page("Apps", app), app, WIDTH)
+    assert_refused(page("General", app), app)
+    toggled = el("Example App", 240)
+    assert_refused(page("Apps", toggled, switch("Example App", 240)), toggled)
+    destructive = el("Delete App", 300)
+    assert_refused(page("Apps", destructive), destructive)
 
 
 # --- Mutations -----------------------------------------------------------------
