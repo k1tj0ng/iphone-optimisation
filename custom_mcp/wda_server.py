@@ -273,9 +273,10 @@ def find_element(
     return None
 
 
-def _screen_tokens(elements: list[WDAElement]) -> set[str]:
-    """Normalized row signatures for OCR-jitter-tolerant screen comparison."""
-    lines = format_wda_screen(elements).splitlines()
+def _screen_tokens(elements: list[WDAElement], min_y: float = 0.0) -> set[str]:
+    """Normalized body-row signatures for OCR-jitter-tolerant screen comparison."""
+    body = [e for e in elements if _cy(e) >= min_y] if min_y > 0 else elements
+    lines = format_wda_screen(body).splitlines()
     tokens = set()
     for line in lines:
         cleaned = re.sub(r"\s*\[TOGGLE:\s*\w+\]\s*", " ", line)
@@ -288,12 +289,11 @@ def _screen_tokens(elements: list[WDAElement]) -> set[str]:
 def _screens_similar(
     before: list[WDAElement], after: list[WDAElement], width: float
 ) -> bool:
-    """True when two snapshots represent the same screen (tolerating minor OCR jitter)."""
+    """True when two snapshots show the same list position (ignoring nav-bar OCR jitter)."""
     if format_wda_screen(before) == format_wda_screen(after):
         return True
-    if page_titles(before, width) != page_titles(after, width):
-        return False
-    a, b = _screen_tokens(before), _screen_tokens(after)
+    a = _screen_tokens(before, nav_bar_bottom(before))
+    b = _screen_tokens(after, nav_bar_bottom(after))
     if not a or not b:
         return a == b
     return len(a & b) / len(a | b) >= SCREEN_SIMILARITY_THRESHOLD
@@ -776,6 +776,7 @@ class WDANavigator:
             raise ToolError("ERROR: direction must be 'down' or 'up'")
         elements = self.snapshot(fast=True)
         seen: dict[str, str] = {}
+        seen_norm: set[str] = set()
         swipes = 0
         limit = min(max(max_swipes, 0), 20)
         while True:
@@ -783,9 +784,12 @@ class WDANavigator:
             # Scrolling up reveals earlier rows, so new ones go in front.
             fresh = {line.casefold(): line for line in lines if line.casefold() not in seen}
             seen = {**fresh, **seen} if direction == "up" else {**seen, **fresh}
+            body_norm = _screen_tokens(elements, nav_bar_bottom(elements))
+            added_norm = body_norm - seen_norm
+            seen_norm |= body_norm
             if stop_at_text and any(stop_at_text.casefold() in line.casefold() for line in lines):
                 break
-            if swipes >= limit:
+            if swipes >= limit or (swipes > 0 and not added_norm):
                 break
             previous, elements = elements, self._scroll(direction, fast=True)
             swipes += 1

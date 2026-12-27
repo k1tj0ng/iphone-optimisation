@@ -625,6 +625,29 @@ def test_ocr_space_split_allowlist_row_is_allowed():
     check_tap_allowed(page("Settings", row), row, WIDTH, in_settings=True)
 
 
+def test_scroll_and_collect_stops_at_end_despite_navbar_ocr_jitter():
+    screen_a = [
+        nav("Mobile"),
+        el("SIMs", 200),
+        el("Travel", 260),
+        el("Personal Hotspot", 320),
+        el("Mobile Data", 380),
+    ]
+    screen_b = [
+        nav("((T)) Mobile"),
+        el("SIMs", 200),
+        el("Travel", 260),
+        el("Personal Hotspot", 320),
+        el("Mobile Data", 380),
+    ]
+    client = FakeClient(
+        {"root": screen_a, "bounce": screen_b},
+        scrolls={("root", "down"): "bounce", ("bounce", "down"): "root"},
+    )
+    out = navigator(client).scroll_and_collect(direction="down", max_swipes=10)
+    assert "swipes_performed: 1" in out
+
+
 def test_walk_detects_unchanged_screen_despite_ocr_jitter():
     jitter_root = [
         nav("Settings"),
