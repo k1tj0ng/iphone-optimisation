@@ -353,6 +353,7 @@ def test_actions_hit_expected_endpoints():
             "actions": [
                 {"type": "pointerMove", "duration": 0, "x": 3, "y": 4},
                 {"type": "pointerDown", "button": 0},
+                {"type": "pause", "duration": 50},
                 {"type": "pointerUp", "button": 0},
             ],
         }],

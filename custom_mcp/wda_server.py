@@ -34,6 +34,7 @@ from custom_mcp.server import (
     SIM_LABELS,
     SIM_PAGES,
     SIM_PICKER_PAGES,
+    SWITCH_X,
 )
 from custom_mcp.wda.client import WDAClient, WDAError
 
@@ -519,6 +520,15 @@ class WDANavigator:
                 and 0 < x < width and STATUS_BAR_BOTTOM < y < height
             ):
                 raise Refused(f"REFUSED: '{_text(target)}' has no tappable position.")
+            if target.type == SWITCH:
+                # On iOS 27, full-row native switch rects extend into the right-edge pill
+                # column (> 0.8 * width); OCR switch rects wrap the left-aligned label text
+                # (even for long labels like "Motion Calibration & Distance").
+                right = target.rect["x"] + target.rect["width"]
+                if right > width * 0.8 and target.rect["width"] > width * 0.5:
+                    x = min(width - 10.0, right - 25.0)
+                elif right <= width * 0.8:
+                    x = width * SWITCH_X
             self.client.tap_point(x, y)
         return self._settle(SETTLE_S, fast=fast)
 

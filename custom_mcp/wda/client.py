@@ -553,6 +553,7 @@ class WDAClient:
             "actions": [
                 {"type": "pointerMove", "duration": 0, "x": int(round(x)), "y": int(round(y))},
                 {"type": "pointerDown", "button": 0},
+                {"type": "pause", "duration": 50},
                 {"type": "pointerUp", "button": 0},
             ],
         }
