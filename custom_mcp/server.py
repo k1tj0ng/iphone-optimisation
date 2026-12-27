@@ -1,0 +1,629 @@
+"""MCP server for the custom Control Backend (stdio).
+
+Screen capture, OCR and input are delegated to the Swift `mirror_helper` CLI.
+The server is read-only unless mutations are explicitly enabled, and never
+exposes a raw coordinate-tap tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import re
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import ImageContent, TextContent
+
+HELPER_PATH = Path(__file__).resolve().parent / "native" / "bin" / "mirror_helper"
+
+SAME_LINE = 0.018
+TOGGLE_NEIGHBOUR = 0.03
+NAV_BAR_BOTTOM = 0.12
+BACK_ZONE_BOTTOM = 0.14
+ICON_OFFSET = 0.045
+
+# Read-only mode taps only these (plus detected Back controls). Everything else is refused.
+NAVIGATION_ALLOWLIST = frozenset((
+    "settings", "battery", "battery health", "battery health & charging",
+    "view all battery usage", "power mode", "charging", "display & brightness",
+    "auto-lock", "always on", "always on display", "accessibility",
+    "display & text size", "general", "background app refresh", "apps", "mail",
+    "mail accounts", "fetch new data", "cellular", "mobile service",
+    "cellular data options", "mobile data options", "voice & data",
+    "privacy & security", "location services", "system services",
+    "sounds & haptics", "keyboard feedback", "notifications", "about", "back",
+))
+BACK_TITLES = frozenset((
+    "back", "settings", "battery", "general", "accessibility", "display & brightness",
+    "privacy & security", "location services", "sounds & haptics", "cellular",
+    "mobile service", "apps", "mail", "mail accounts",
+))
+NOT_BACK = frozenset(("edit", "cancel", "done"))
+ALERT_BUTTONS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
+PICKER_TITLES = frozenset(("auto-lock", "voice & data", "fetch new data"))
+# Text that means the screen is inside an app rather than on the Home screen.
+APP_MARKERS = frozenset(("edit", "cancel", "done", "ok", "inbox", "mailboxes", "compose"))
+DESTRUCTIVE_KEYWORDS = (
+    "delete", "erase", "reset", "sign out", "log out", "transfer", "shut down",
+    "clear history", "remove", "unpair", "stop sharing",
+)
+ROOT_MARKERS = (
+    "general", "battery", "display & brightness", "wi-fi", "bluetooth", "accessibility",
+)
+
+
+class MirrorError(ToolError):
+    """The helper failed or the iPhone cannot be used."""
+
+
+class DeviceUnavailable(MirrorError):
+    """iPhone Mirroring reports the device cannot be used."""
+
+
+class Refused(ToolError):
+    """Input blocked by read-only mode."""
+
+
+class MirrorController:
+    """Subprocess wrapper around `mirror_helper`; runner, sleep and clock are injectable."""
+
+    def __init__(
+        self,
+        helper_path: Path | str = HELPER_PATH,
+        runner: Callable = subprocess.run,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        timeout_s: float = 30.0,
+    ):
+        self.helper_path = str(helper_path)
+        self.runner = runner
+        self.sleep = sleep
+        self.clock = clock
+        self.timeout_s = timeout_s
+
+    def _run(self, *args: str) -> dict:
+        command = args[0]
+        try:
+            result = self.runner(
+                [self.helper_path, *args], capture_output=True, text=True, timeout=self.timeout_s
+            )
+        except FileNotFoundError as error:
+            raise MirrorError("ERROR: mirror_helper not found; build custom_mcp/native first") from error
+        except subprocess.TimeoutExpired as error:
+            raise MirrorError(f"ERROR: mirror_helper {command} timed out") from error
+        except OSError as error:
+            raise MirrorError(f"ERROR: mirror_helper {command} could not run: {error.strerror}") from error
+        try:
+            data = json.loads(result.stdout)
+        except (TypeError, ValueError) as error:
+            raise MirrorError(
+                f"ERROR: mirror_helper {command} returned no JSON (exit {result.returncode})"
+            ) from error
+        if not isinstance(data, dict):
+            raise MirrorError(f"ERROR: mirror_helper {command} returned unexpected JSON")
+        reason = data.get("unavailable_reason")
+        if reason:
+            raise DeviceUnavailable(f"ERROR: iPhone unavailable: {reason}")
+        if not data.get("ok") or result.returncode != 0:
+            detail = data.get("error") or f"exit {result.returncode}"
+            raise MirrorError(f"ERROR: mirror_helper {command} failed: {detail}")
+        return data
+
+    def status(self) -> dict:
+        return self._run("status")
+
+    def capture(self, fast: bool = False, include_image: bool = False) -> dict:
+        args = ["capture"]
+        if fast:
+            args.append("--fast")
+        if include_image:
+            args += ["--include-image", "--jpeg-width", "390", "--jpeg-quality", "60"]
+        return self._run(*args)
+
+    def tap(self, x: float, y: float) -> dict:
+        return self._run("tap", f"{x:.4f}", f"{y:.4f}")
+
+    def swipe(self, x1: float, y1: float, x2: float, y2: float, duration_ms: int = 250) -> dict:
+        return self._run(
+            "swipe", f"{x1:.4f}", f"{y1:.4f}", f"{x2:.4f}", f"{y2:.4f}",
+            "--duration-ms", str(duration_ms),
+        )
+
+    def key(self, name: str) -> dict:
+        return self._run("key", name)
+
+    def wait_for_settle(
+        self, prev_hash: str | None = None, max_wait_s: float = 1.8, poll_s: float = 0.2
+    ) -> dict:
+        """Poll fast captures until the screen is stable (and differs from prev_hash).
+
+        Returns an accurate-OCR capture of the settled screen.
+        """
+        deadline = self.clock() + max_wait_s
+        last_hash = self.capture(fast=True).get("image_hash")
+        while self.clock() < deadline:
+            self.sleep(poll_s)
+            current = self.capture(fast=True).get("image_hash")
+            if current == last_hash and (prev_hash is None or current != prev_hash):
+                break
+            last_hash = current
+        return self.capture()
+
+
+# --- Screen model -----------------------------------------------------------
+
+def _cx(row: dict) -> float:
+    return row["box"]["x"] + row["box"]["w"] / 2
+
+
+def _cy(row: dict) -> float:
+    return row["box"]["y"] + row["box"]["h"] / 2
+
+
+def _norm(text: str) -> str:
+    """Casefold and drop the chevrons and checkmarks OCR picks up around labels."""
+    return " ".join(text.split()).strip(" >›»✓✔").casefold()
+
+
+def group_rows(rows: list[dict]) -> list[list[dict]]:
+    lines: list[list[dict]] = []
+    for row in sorted(rows, key=_cy):
+        if lines and abs(_cy(row) - _cy(lines[-1][0])) < SAME_LINE:
+            lines[-1].append(row)
+        else:
+            lines.append([row])
+    return [sorted(line, key=_cx) for line in lines]
+
+
+def screen_lines(capture: dict) -> list[str]:
+    lines = []
+    for line in group_rows(capture.get("rows") or []):
+        text = " | ".join(row["text"] for row in line)
+        for row in line:
+            if row.get("toggle"):
+                text += f" [TOGGLE: {row['toggle']}]"
+        lines.append(text)
+    return lines
+
+
+def format_screen(capture: dict) -> str:
+    return "\n".join(screen_lines(capture)) or "(no text on screen)"
+
+
+def screen_changed(before: dict, after: dict) -> bool:
+    """The helper's image_hash is a coarse 8x8 average, so OCR rows count too."""
+    def signature(capture: dict) -> tuple:
+        rows = [r for r in capture.get("rows") or [] if _cy(r) >= 0.05]  # skip the status bar clock
+        return capture.get("image_hash"), screen_lines({"rows": rows})
+
+    return signature(before) != signature(after)
+
+
+def find_row(capture: dict, query: str, min_y: float = 0.0) -> dict | None:
+    """Best match for query: exact, then word-prefix substring, then fuzzy."""
+    wanted = _norm(query)
+    if not wanted:
+        return None
+    rows = sorted((r for r in capture.get("rows") or [] if _cy(r) >= min_y), key=_cy)
+    for row in rows:
+        if _norm(row["text"]) == wanted:
+            return row
+    pattern = re.compile(rf"(?<!\w){re.escape(wanted)}")
+    partial = [row for row in rows if pattern.search(_norm(row["text"]))]
+    if partial:
+        return min(partial, key=lambda row: len(row["text"]))
+    scored = [(difflib.SequenceMatcher(None, wanted, _norm(row["text"])).ratio(), row) for row in rows]
+    best = max(scored, key=lambda pair: pair[0], default=None)
+    return best[1] if best and best[0] >= 0.85 else None
+
+
+def _label(row: dict) -> str:
+    """_norm plus surrounding punctuation and Back chevrons removed."""
+    return _norm(row["text"]).strip(" .,:;<‹")
+
+
+def is_chevron_back(row: dict) -> bool:
+    """An unambiguous Back control: chevron or "Back" at the top left."""
+    return (
+        _cy(row) < BACK_ZONE_BOTTOM
+        and _cx(row) < 0.35
+        and (row["text"].strip().startswith(("<", "‹")) or _norm(row["text"]) == "back")
+    )
+
+
+def find_back_row(capture: dict) -> dict | None:
+    """The top-left Back control, or None if it cannot be positively identified."""
+    top_left = [
+        r for r in capture.get("rows") or [] if _cy(r) < BACK_ZONE_BOTTOM and _cx(r) < 0.35
+    ]
+    if any(_label(r) in NOT_BACK for r in top_left):
+        return None
+    return next(
+        (r for r in top_left if is_chevron_back(r)),
+        next((r for r in top_left if _label(r) in BACK_TITLES), None),
+    )
+
+
+def is_settings_root(capture: dict) -> bool:
+    rows = capture.get("rows") or []
+    if any(is_chevron_back(row) for row in rows):
+        return False
+    titled = any(_norm(row["text"]) == "settings" and _cy(row) < 0.2 for row in rows)
+    present = {_norm(row["text"]) for row in rows}
+    return titled and sum(marker in present for marker in ROOT_MARKERS) >= 2
+
+
+def looks_like_settings_subpage(capture: dict) -> bool:
+    rows = capture.get("rows") or []
+    if any(is_chevron_back(row) or row.get("toggle") for row in rows):
+        return True
+    has_icon = any(_norm(row["text"]) == "settings" and _cy(row) >= NAV_BAR_BOTTOM for row in rows)
+    present = {_norm(row["text"]) for row in rows}
+    return not has_icon and sum(marker in present for marker in ROOT_MARKERS) >= 2
+
+
+def is_alert(capture: dict) -> bool:
+    return any(_label(r).replace("’", "'") in ALERT_BUTTONS for r in capture.get("rows") or [])
+
+
+def is_picker_page(capture: dict) -> bool:
+    rows = capture.get("rows") or []
+    titles = {_label(r) for r in rows if _cy(r) < BACK_ZONE_BOTTOM and not is_chevron_back(r)}
+    if titles & PICKER_TITLES:
+        return True
+    # The app list shares this title with its radio list; only the latter has no switches.
+    return "background app refresh" in titles and not any(r.get("toggle") for r in rows)
+
+
+def check_tap_allowed(capture: dict, row: dict) -> None:
+    """Raise Refused unless tapping row is positively known to be navigation."""
+    def refuse(why: str) -> None:
+        raise Refused(f"REFUSED (read-only): '{row['text']}' {why}; mutations are disabled.")
+
+    if any(
+        other.get("toggle") and abs(_cy(other) - _cy(row)) < TOGGLE_NEIGHBOUR
+        for other in [row, *(capture.get("rows") or [])]
+    ):
+        refuse("is a toggle switch")
+    if is_alert(capture):
+        refuse("is on an alert dialog")
+    if is_chevron_back(row) or row == find_back_row(capture):
+        return
+    if is_picker_page(capture):
+        refuse("is on a picker screen")
+    label = _label(row)
+    if "✓" in row["text"] or "✔" in row["text"]:
+        refuse("is a selected option")
+    if label == "wi-fi" and is_settings_root(capture):
+        return
+    if label not in NAVIGATION_ALLOWLIST:
+        refuse("is not a known navigation row")
+
+
+def looks_like_home(capture: dict) -> bool:
+    """False if anything on screen suggests an app, a dialog or an edit mode."""
+    for row in capture.get("rows") or []:
+        label = _label(row)
+        if (
+            row.get("toggle")
+            or is_chevron_back(row)
+            or row["text"].rstrip().endswith((">", "›"))
+            or label in APP_MARKERS
+            or any(keyword in label for keyword in DESTRUCTIVE_KEYWORDS)
+        ):
+            return False
+    return not is_alert(capture)
+
+
+def icon_area_is_clear(capture: dict, icon: dict) -> bool:
+    """No other text where the icon above this label would be tapped."""
+    left, right = _cx(icon) - 0.09, _cx(icon) + 0.09
+    top, bottom = _cy(icon) - 0.08, icon["box"]["y"]
+    return not any(
+        row is not icon
+        and row["box"]["x"] < right and row["box"]["x"] + row["box"]["w"] > left
+        and row["box"]["y"] < bottom and row["box"]["y"] + row["box"]["h"] > top
+        for row in capture.get("rows") or []
+    )
+
+
+# --- Navigation -------------------------------------------------------------
+
+class Navigator:
+    def __init__(self, controller: MirrorController, read_only: bool = True):
+        self.controller = controller
+        self.read_only = read_only
+
+    def _settle(self, prev: dict | None) -> dict:
+        return self.controller.wait_for_settle(prev.get("image_hash") if prev else None)
+
+    def _tap_row(self, capture: dict, row: dict, y_offset: float = 0.0) -> dict:
+        if self.read_only:
+            check_tap_allowed(capture, row)
+        self.controller.tap(_cx(row), max(_cy(row) - y_offset, 0.0))
+        return self._settle(capture)
+
+    def _key(self, name: str, capture: dict) -> dict:
+        self.controller.key(name)
+        return self._settle(capture)
+
+    def _scroll(self, capture: dict, direction: str) -> dict:
+        if direction == "down":
+            self.controller.swipe(0.5, 0.75, 0.5, 0.3)
+        else:
+            self.controller.swipe(0.5, 0.3, 0.5, 0.75)
+        return self._settle(capture)
+
+    def _back(self, capture: dict) -> dict | None:
+        """Tap a positively identified Back control; None (no input) otherwise."""
+        row = find_back_row(capture)
+        return self._tap_row(capture, row) if row else None
+
+    def _open_icon(self, capture: dict) -> dict | None:
+        """Tap the Settings icon on a confirmed Home screen; None if it is not there."""
+        if not looks_like_home(capture):
+            raise Refused(
+                "REFUSED: screen is not confirmed as the Home screen; no tap sent.\n"
+                + format_screen(capture)
+            )
+        icon = find_settings_icon(capture)
+        if not icon:
+            return None
+        if not icon_area_is_clear(capture, icon):
+            raise Refused(
+                "REFUSED: other text sits where the Settings icon should be; no tap sent.\n"
+                + format_screen(capture)
+            )
+        return self._tap_row(capture, icon, ICON_OFFSET)
+
+    def _scroll_to(self, capture: dict, query: str) -> tuple[dict, dict | None]:
+        """Find query below the nav bar, scrolling down up to 5 times, then back up."""
+        downs = 0
+        for direction, limit in (("down", 5), ("up", None)):
+            for _ in range(limit if limit is not None else downs + 2):
+                row = find_row(capture, query, NAV_BAR_BOTTOM)
+                if row:
+                    return capture, row
+                previous = capture
+                capture = self._scroll(capture, direction)
+                if not screen_changed(previous, capture):
+                    break
+                if direction == "down":
+                    downs += 1
+        return capture, find_row(capture, query, NAV_BAR_BOTTOM)
+
+    def settings_root(self) -> dict:
+        capture = self.controller.capture()
+        if is_settings_root(capture):
+            return capture
+
+        if looks_like_settings_subpage(capture):
+            for _ in range(4):
+                after = self._back(capture)
+                if after is None:
+                    break
+                previous, capture = capture, after
+                if is_settings_root(capture):
+                    return capture
+                if not screen_changed(previous, capture):
+                    break
+
+        capture = self._key("home", capture)
+        opened = self._open_icon(capture)
+        if opened is None:
+            capture = self._key("spotlight", capture)
+            opened = self._open_icon(capture)
+        if opened is None:
+            raise MirrorError("ERROR: Settings icon not found\n" + format_screen(capture))
+        capture = opened
+
+        # Settings may restore a subpage or a scrolled position.
+        for _ in range(4):
+            if is_settings_root(capture):
+                return capture
+            after = self._back(capture)
+            if after is None:
+                break
+            previous, capture = capture, after
+            if not screen_changed(previous, capture):
+                break
+        for _ in range(4):
+            if is_settings_root(capture):
+                return capture
+            previous, capture = capture, self._scroll(capture, "up")
+            if not screen_changed(previous, capture):
+                break
+        if is_settings_root(capture):
+            return capture
+        raise MirrorError("ERROR: Settings root not confirmed\n" + format_screen(capture))
+
+    def navigate_path(self, path: list[str], from_root: bool = False) -> str:
+        if not path:
+            raise ToolError("ERROR: path must not be empty")
+        capture = self.settings_root() if from_root else self.controller.capture()
+        reached: list[str] = []
+        for segment in path:
+            capture, row = self._scroll_to(capture, segment)
+            reason = "not found"
+            if row:
+                try:
+                    after = self._tap_row(capture, row)
+                    # Read-only never repeats a tap: the screen may have moved unnoticed.
+                    if not self.read_only and not screen_changed(capture, after):
+                        row = find_row(after, segment, NAV_BAR_BOTTOM)
+                        if row:
+                            after = self._tap_row(after, row)
+                except Refused as refusal:
+                    reason = str(refusal)
+                else:
+                    changed = screen_changed(capture, after)
+                    capture = after
+                    if changed:
+                        reached.append(segment)
+                        continue
+                    reason = "screen did not change after tap"
+            return (
+                f"REACHED: {' > '.join(reached) or '(none)'} | FAILED_AT: {segment}\n"
+                f"Reason: {reason}\n{format_screen(capture)}"
+            )
+        return format_screen(capture)
+
+    def tap_text(self, text: str) -> str:
+        capture = self.controller.capture()
+        row = find_row(capture, text)
+        if not row:
+            raise ToolError(f"ERROR: '{text}' not found on screen\n{format_screen(capture)}")
+        after = self._tap_row(capture, row)
+        note = ""
+        if not screen_changed(capture, after):
+            note = "WARNING: screen did not change after tap\n"
+        return note + format_screen(after)
+
+    def press_back(self, steps: int = 1) -> str:
+        capture = self.controller.capture()
+        note, taps = "", 0
+        for _ in range(min(max(steps, 1), 5)):
+            if is_settings_root(capture):
+                note = "NOTE: already at Settings root\n"
+                break
+            after = self._back(capture)
+            if after is None:
+                message = "REFUSED: no Back button detected at the top left; no tap sent."
+                if not taps:
+                    raise Refused(f"{message}\n{format_screen(capture)}")
+                note = f"NOTE: {message}\n"
+                break
+            taps += 1
+            previous, capture = capture, after
+            if not screen_changed(previous, capture):
+                note = "WARNING: screen did not change after Back\n"
+                break
+        return note + format_screen(capture)
+
+    def press_home(self) -> str:
+        return format_screen(self._key("home", self.controller.capture()))
+
+    def scroll_and_collect(
+        self, direction: str = "down", max_swipes: int = 5, stop_at_text: str | None = None
+    ) -> str:
+        if direction not in ("down", "up"):
+            raise ToolError("ERROR: direction must be 'down' or 'up'")
+        capture = self.controller.capture()
+        seen: dict[str, str] = {}
+        swipes = 0
+        limit = min(max(max_swipes, 0), 20)
+        while True:
+            lines = screen_lines(capture)
+            # Scrolling up reveals earlier rows, so new ones go in front.
+            fresh = {line.casefold(): line for line in lines if line.casefold() not in seen}
+            seen = {**fresh, **seen} if direction == "up" else {**seen, **fresh}
+            if stop_at_text and any(stop_at_text.casefold() in line.casefold() for line in lines):
+                break
+            if swipes >= limit:
+                break
+            previous, capture = capture, self._scroll(capture, direction)
+            swipes += 1
+            if not screen_changed(previous, capture):
+                break
+        body = "\n".join(seen.values())
+        return f"{body}\ntotal_unique_lines: {len(seen)}\nswipes_performed: {swipes}"
+
+
+def find_settings_icon(capture: dict) -> dict | None:
+    return next(
+        (
+            row for row in capture.get("rows") or []
+            if _norm(row["text"]) == "settings" and _cy(row) >= NAV_BAR_BOTTOM
+        ),
+        None,
+    )
+
+
+# --- MCP surface ------------------------------------------------------------
+
+def build_server(controller: MirrorController, read_only: bool = True) -> MCPServer:
+    server = MCPServer("iphone-custom")
+    nav = Navigator(controller, read_only)
+
+    def tool(fn):
+        server.add_tool(fn, structured_output=False)
+        return fn
+
+    @tool
+    def status() -> str:
+        """iPhone Mirroring window state and whether the server is read-only."""
+        data = controller.status()
+        keys = ("running", "window_id", "bounds", "frontmost")
+        return json.dumps({**{key: data.get(key) for key in keys}, "read_only": read_only})
+
+    @tool
+    def read_screen(include_image: bool = False) -> str | list:
+        """OCR text and toggle states of the current screen; image only if include_image."""
+        capture = controller.capture(include_image=include_image)
+        text = format_screen(capture)
+        if not include_image:
+            return text
+        if not capture.get("jpeg_base64"):
+            return text + "\n(image unavailable)"
+        return [
+            TextContent(type="text", text=text),
+            ImageContent(type="image", data=capture["jpeg_base64"], mime_type="image/jpeg"),
+        ]
+
+    @tool
+    def open_settings() -> str:
+        """Go to the iOS Settings root screen from any state."""
+        return format_screen(nav.settings_root())
+
+    @tool
+    def navigate_path(path: list[str], from_root: bool = False) -> str:
+        """Walk a Settings path in one call, e.g. ["Display & Brightness", "Auto-Lock"].
+
+        Scrolls to find each segment. Set from_root to start at the Settings root.
+        """
+        return nav.navigate_path(path, from_root)
+
+    @tool
+    def tap_text(text: str) -> str:
+        """Tap the row matching text and return the new screen."""
+        return nav.tap_text(text)
+
+    @tool
+    def press_back(steps: int = 1) -> str:
+        """Tap the top-left Back button 1-5 times; refuses if none is detected."""
+        return nav.press_back(steps)
+
+    @tool
+    def press_home() -> str:
+        """Go to the Home screen."""
+        return nav.press_home()
+
+    @tool
+    def scroll_and_collect(
+        direction: str = "down", max_swipes: int = 5, stop_at_text: str | None = None
+    ) -> str:
+        """Scroll a long list and return all unique lines with toggle states."""
+        return nav.scroll_and_collect(direction, max_swipes, stop_at_text)
+
+    return server
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="iPhone Mirroring Control Backend (MCP over stdio).")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--read-only", action="store_true", help="refuse state-changing taps (default)")
+    mode.add_argument("--allow-mutations", action="store_true", help="permit state-changing taps")
+    args = parser.parse_args(argv)
+    allow = args.allow_mutations or (not args.read_only and os.environ.get("ALLOW_MUTATIONS") == "1")
+    build_server(MirrorController(), read_only=not allow).run("stdio")
+
+
+if __name__ == "__main__":
+    main()
