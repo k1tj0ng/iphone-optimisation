@@ -28,6 +28,9 @@ TOGGLE_NEIGHBOUR = 0.03
 NAV_BAR_BOTTOM = 0.18
 BACK_ZONE_BOTTOM = 0.20
 ICON_OFFSET = 0.045
+HOME_INDICATOR_TOP = 0.90
+SWIPE_SETTLE_S = 0.35
+TAP_SETTLE_S = 0.45
 
 # Read-only mode taps only these (plus detected Back controls). Everything else is refused.
 NAVIGATION_ALLOWLIST = frozenset((
@@ -47,6 +50,9 @@ BACK_TITLES = frozenset((
 ))
 # Labels that double as Home screen app names, so they never prove we are in Settings.
 AMBIGUOUS_LABELS = frozenset(("settings", "mail", "back"))
+# SIM lines, tappable only under one of these page headers.
+SIM_LABELS = frozenset(("primary", "personal", "sim", "esim", "sims"))
+SIM_PAGES = frozenset(("cellular", "mobile service", "mobile data", "sims"))
 NOT_BACK = frozenset(("edit", "cancel", "done"))
 ALERT_BUTTONS = frozenset(("cancel", "ok", "confirm", "erase", "delete", "allow", "don't allow"))
 PICKER_TITLES = frozenset(("auto-lock", "voice & data", "fetch new data"))
@@ -144,20 +150,17 @@ class MirrorController:
         return self._run("key", name)
 
     def wait_for_settle(
-        self, prev_hash: str | None = None, max_wait_s: float = 1.8, poll_s: float = 0.2
+        self, prev_hash: str | None = None, settle_delay_s: float = 0.35, max_wait_s: float = 1.2
     ) -> dict:
-        """Poll fast captures until the screen is stable (and differs from prev_hash).
+        """Wait for the input to land, then take one accurate capture.
 
-        Returns an accurate-OCR capture of the settled screen.
+        A second capture is taken only if the screen still matches prev_hash.
         """
-        deadline = self.clock() + max_wait_s
-        last_hash = self.capture(fast=True).get("image_hash")
-        while self.clock() < deadline:
-            self.sleep(poll_s)
-            current = self.capture(fast=True).get("image_hash")
-            if current == last_hash and (prev_hash is None or current != prev_hash):
-                break
-            last_hash = current
+        self.sleep(settle_delay_s)
+        capture = self.capture()
+        if prev_hash is None or capture.get("image_hash") != prev_hash:
+            return capture
+        self.sleep(min(0.35, max(max_wait_s - settle_delay_s, 0.0)))
         return self.capture()
 
 
@@ -308,15 +311,16 @@ def check_tap_allowed(capture: dict, row: dict) -> None:
     def refuse(why: str) -> None:
         raise Refused(f"REFUSED (read-only): '{row['text']}' {why}; mutations are disabled.")
 
+    if is_alert(capture):
+        refuse("is on an alert dialog")
+    # Back goes first: a switch scrolled behind the translucent nav bar is not this row.
+    if is_chevron_back(row) or (row == find_back_row(capture) and not row.get("toggle")):
+        return
     if any(
         other.get("toggle") and abs(_cy(other) - _cy(row)) < TOGGLE_NEIGHBOUR
         for other in [row, *(capture.get("rows") or [])]
     ):
         refuse("is a toggle switch")
-    if is_alert(capture):
-        refuse("is on an alert dialog")
-    if is_chevron_back(row) or row == find_back_row(capture):
-        return
     if is_picker_page(capture):
         refuse("is on a picker screen")
     label = _label(row)
@@ -324,6 +328,14 @@ def check_tap_allowed(capture: dict, row: dict) -> None:
         refuse("is a selected option")
     if label == "wi-fi" and is_settings_root(capture):
         return
+    if label in SIM_LABELS:
+        if any(
+            _cy(r) < BACK_ZONE_BOTTOM and _label(r) in SIM_PAGES
+            for r in capture.get("rows") or []
+            if r is not row
+        ):
+            return
+        refuse("is only navigation on the Mobile Service page")
     if label not in NAVIGATION_ALLOWLIST:
         refuse("is not a known navigation row")
     if label != "settings" and not is_inside_settings(capture):
@@ -335,7 +347,7 @@ def looks_like_home(capture: dict) -> bool:
     for row in capture.get("rows") or []:
         label = _label(row)
         if (
-            row.get("toggle")
+            row.get("toggle") in ("ON", "OFF")
             or is_chevron_back(row)
             or row["text"].rstrip().endswith((">", "›"))
             or label in APP_MARKERS
@@ -364,8 +376,8 @@ class Navigator:
         self.controller = controller
         self.read_only = read_only
 
-    def _settle(self, prev: dict | None) -> dict:
-        return self.controller.wait_for_settle(prev.get("image_hash") if prev else None)
+    def _settle(self, prev: dict, delay: float = TAP_SETTLE_S) -> dict:
+        return self.controller.wait_for_settle(prev.get("image_hash"), delay)
 
     def _tap_row(self, capture: dict, row: dict, y_offset: float = 0.0) -> dict:
         if self.read_only:
@@ -382,7 +394,7 @@ class Navigator:
             self.controller.swipe(0.5, 0.75, 0.5, 0.3)
         else:
             self.controller.swipe(0.5, 0.3, 0.5, 0.75)
-        return self._settle(capture)
+        return self._settle(capture, SWIPE_SETTLE_S)
 
     def _back(self, capture: dict) -> dict | None:
         """Tap a positively identified Back control; None (no input) otherwise."""
@@ -407,7 +419,16 @@ class Navigator:
         return self._tap_row(capture, icon, ICON_OFFSET)
 
     def _scroll_to(self, capture: dict, query: str) -> tuple[dict, dict | None]:
-        """Find query below the nav bar, scrolling down up to 5 times, then back up."""
+        """Find query below the nav bar and keep it clear of the Home indicator."""
+        capture, row = self._search(capture, query)
+        if row and _cy(row) > HOME_INDICATOR_TOP:
+            self.controller.swipe(0.5, 0.72, 0.5, 0.45)
+            capture = self._settle(capture, SWIPE_SETTLE_S)
+            row = find_row(capture, query, NAV_BAR_BOTTOM)
+        return capture, row
+
+    def _search(self, capture: dict, query: str) -> tuple[dict, dict | None]:
+        """Scroll down up to 5 times looking for query, then back up."""
         downs = 0
         for direction, limit in (("down", 5), ("up", None)):
             for _ in range(limit if limit is not None else downs + 2):

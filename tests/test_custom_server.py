@@ -234,16 +234,24 @@ def test_scroll_and_collect_stops_at_text():
     assert "Delta" not in result and result.endswith("swipes_performed: 1")
 
 
-def test_wait_for_settle_waits_for_change_and_stability():
-    hashes = iter(["old", "old", "moving", "new", "new", "new"])
+@pytest.mark.parametrize("hashes, prev, captures", [
+    (["new"], "old", 1),
+    (["new"], None, 1),
+    (["old", "new"], "old", 2),
+    (["old", "old"], "old", 2),
+])
+def test_wait_for_settle_capture_count(hashes, prev, captures):
     phone = FakePhone({"a": []}, "a")
+    remaining, commands = iter(hashes), []
 
     def run(command, **_):
-        data = {"ok": True, "rows": [], "image_hash": next(hashes), "unavailable_reason": None}
+        commands.append(command[1:])
+        data = {"ok": True, "rows": [], "image_hash": next(remaining), "unavailable_reason": None}
         return SimpleNamespace(stdout=json.dumps(data), returncode=0)
 
     phone.run = run
-    assert phone.controller().wait_for_settle("old")["image_hash"] == "new"
+    assert phone.controller().wait_for_settle(prev)["image_hash"] == hashes[-1]
+    assert commands == [["capture"]] * captures
 
 
 def test_unavailable_surfaces_immediately():
@@ -408,3 +416,36 @@ def test_scrolled_settings_root_is_recognised_without_its_title():
     assert server.is_settings_root({"rows": rows})
     assert not server.is_settings_root({"rows": rows[:2]})
     assert not server.is_settings_root({"rows": [HEADER, *rows]})
+
+
+@pytest.mark.parametrize("label", ["< Settings", "Battery"])
+def test_back_is_allowed_with_a_toggle_behind_the_nav_bar(label):
+    back = row(label, 0.075, w=0.1)
+    behind = row("Raise to Wake", 0.09, toggle="ON")
+    check_tap_allowed({"rows": [back, behind]}, back)
+
+
+@pytest.mark.parametrize("label", ["Primary", "Personal", "SIMs"])
+def test_sim_lines_are_navigation_only_under_mobile_service(label):
+    target = row(label, 0.4)
+    header = row("Mobile Service", 0.075, x=0.35)
+    check_tap_allowed({"rows": [header, target]}, target)
+    home = [target, row("Settings", 0.5)]
+    with pytest.raises(Refused):
+        check_tap_allowed({"rows": home}, target)
+    with pytest.raises(Refused):
+        check_tap_allowed({"rows": [HEADER, target]}, target)
+
+
+def test_navigate_path_lifts_a_row_off_the_home_indicator():
+    screens = {
+        "low": [HEADER, row("General", 0.94)],
+        "lifted": [HEADER, row("General", 0.7)],
+        "done": [row("< Settings", 0.075), row("About", 0.4)],
+    }
+    phone = FakePhone(
+        screens, "low", taps={("lifted", "General"): "done"}, swipes={("low", "down"): "lifted"}
+    )
+    result = Navigator(phone.controller()).navigate_path(["General"])
+    assert "About" in result and "FAILED_AT" not in result
+    assert ("swipe", "0.5000", "0.7200", "0.5000", "0.4500", "--duration-ms", "250") in phone.calls
